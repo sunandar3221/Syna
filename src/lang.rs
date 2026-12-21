@@ -7,14 +7,18 @@ pub enum Language {
     Python,
     JavaScript,
     Rust,
+    Luai,
+    Fasthon,
 }
 
 impl Language {
-    pub const ALL: [Language; 4] = [
+    pub const ALL: [Language; 6] = [
         Language::Lua,
         Language::Python,
         Language::JavaScript,
         Language::Rust,
+        Language::Luai,
+        Language::Fasthon,
     ];
 
     pub fn from_name(name: &str) -> Option<Self> {
@@ -23,6 +27,8 @@ impl Language {
             "python" | "py" => Some(Language::Python),
             "javascript" | "js" => Some(Language::JavaScript),
             "rust" | "rs" => Some(Language::Rust),
+            "luai" => Some(Language::Luai),
+            "fasthon" | "fsn" => Some(Language::Fasthon),
             _ => None,
         }
     }
@@ -34,6 +40,8 @@ impl Language {
             "py" => Some(Language::Python),
             "js" => Some(Language::JavaScript),
             "rs" => Some(Language::Rust),
+            "luai" => Some(Language::Luai),
+            "fsn" => Some(Language::Fasthon),
             _ => None,
         }
     }
@@ -44,6 +52,8 @@ impl Language {
             Language::Python => "Python",
             Language::JavaScript => "JavaScript",
             Language::Rust => "Rust",
+            Language::Luai => "Luai",
+            Language::Fasthon => "Fasthon",
         }
     }
 
@@ -53,6 +63,8 @@ impl Language {
             Language::Python => "py",
             Language::JavaScript => "js",
             Language::Rust => "rs",
+            Language::Luai => "luai",
+            Language::Fasthon => "fsn",
         }
     }
 }

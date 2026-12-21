@@ -106,6 +106,27 @@ impl Emitter {
             }
             Stmt::Assign { target, op, value } => {
                 self.pad();
+                if *op == AssignOp::AddSet {
+                    if let AssignTarget::Ident(name) = target {
+                        if matches!(self.var_types.get(name), Some(Type::String)) {
+                            self.out.push_str(name);
+                            match value {
+                                Expr::StringLit(s) => {
+                                    self.out.push_str(".push_str(\"");
+                                    self.out.push_str(&escape_str(s));
+                                    self.out.push_str("\");");
+                                }
+                                _ => {
+                                    self.out.push_str(".push_str(&format!(\"{}\", ");
+                                    self.emit_expr(value);
+                                    self.out.push_str("));");
+                                }
+                            }
+                            self.emit_trailing(&node.trailing_comment);
+                            return;
+                        }
+                    }
+                }
                 if *op == AssignOp::Set {
                     if let AssignTarget::Index(obj, idx) = target {
                         if self.is_map_index(obj, idx) {
@@ -308,7 +329,11 @@ impl Emitter {
                 for p in params {
                     let rt = self.rust_type(&p.ty);
                     self.var_types.insert(p.name.clone(), p.ty.clone());
-                    plist.push(format!("{}: {}", p.name, rt));
+                    if body_mutates_var(body, &p.name) {
+                        plist.push(format!("mut {}: {}", p.name, rt));
+                    } else {
+                        plist.push(format!("{}: {}", p.name, rt));
+                    }
                 }
                 self.out.push_str(&format!("fn {}({})", name, plist.join(", ")));
                 if !matches!(return_type, Type::Void | Type::Unknown) {
@@ -420,6 +445,20 @@ impl Emitter {
                     }
                 }
             }
+            Expr::Index { object, .. } => {
+                let needs_clone = match object.as_ref() {
+                    Expr::Ident(name) => match self.var_types.get(name) {
+                        Some(Type::Array(inner)) => !inner.is_copy() && !matches!(inner.as_ref(), Type::Unknown),
+                        Some(Type::Map(_, v)) => !v.is_copy() && !matches!(v.as_ref(), Type::Unknown),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                self.emit_expr(expr);
+                if needs_clone {
+                    self.out.push_str(".clone()");
+                }
+            }
             _ => self.emit_expr(expr),
         }
     }
@@ -478,6 +517,14 @@ impl Emitter {
                     self.out.push_str(", ");
                     self.emit_expr(right);
                     self.out.push(')');
+                    return;
+                }
+                if *op == BinOp::Div {
+                    self.out.push_str("((");
+                    self.emit_expr(left);
+                    self.out.push_str(") as f64 / (");
+                    self.emit_expr(right);
+                    self.out.push_str(") as f64)");
                     return;
                 }
                 if *op == BinOp::Pow {
@@ -579,23 +626,23 @@ impl Emitter {
                 }
                 Builtin::Floor => {
                     if let Some(a) = args.first() {
-                        self.out.push('(');
+                        self.out.push_str("((");
                         self.emit_expr(a);
-                        self.out.push_str(" as f64).floor()");
+                        self.out.push_str(") as f64).floor()");
                     }
                 }
                 Builtin::Ceil => {
                     if let Some(a) = args.first() {
-                        self.out.push('(');
+                        self.out.push_str("((");
                         self.emit_expr(a);
-                        self.out.push_str(" as f64).ceil()");
+                        self.out.push_str(") as f64).ceil()");
                     }
                 }
                 Builtin::Sqrt => {
                     if let Some(a) = args.first() {
-                        self.out.push('(');
+                        self.out.push_str("((");
                         self.emit_expr(a);
-                        self.out.push_str(" as f64).sqrt()");
+                        self.out.push_str(") as f64).sqrt()");
                     }
                 }
                 Builtin::Min => {
@@ -623,16 +670,16 @@ impl Emitter {
                 }
                 Builtin::ToInt => {
                     if let Some(a) = args.first() {
-                        self.out.push('(');
+                        self.out.push_str("((");
                         self.emit_expr(a);
-                        self.out.push_str(" as i64)");
+                        self.out.push_str(") as i64)");
                     }
                 }
                 Builtin::ToFloat => {
                     if let Some(a) = args.first() {
-                        self.out.push('(');
+                        self.out.push_str("((");
                         self.emit_expr(a);
-                        self.out.push_str(" as f64)");
+                        self.out.push_str(") as f64)");
                     }
                 }
                 Builtin::Upper => {
@@ -691,6 +738,30 @@ impl Emitter {
             }
         }
     }
+}
+
+fn body_mutates_var(stmts: &[StmtNode], target_name: &str) -> bool {
+    stmts.iter().any(|n| match &n.stmt {
+        Stmt::Assign { target, .. } => match target {
+            AssignTarget::Ident(name) => name == target_name,
+            AssignTarget::Index(obj, _) | AssignTarget::Field(obj, _) => {
+                matches!(obj, Expr::Ident(name) if name == target_name)
+            }
+        },
+        Stmt::ExprStmt(Expr::BuiltinCall {
+            builtin: Builtin::Push | Builtin::Pop,
+            args,
+        }) => matches!(args.first(), Some(Expr::Ident(name)) if name == target_name),
+        Stmt::If { then_body, else_ifs, else_body, .. } => {
+            body_mutates_var(then_body, target_name)
+                || else_ifs.iter().any(|(_, b)| body_mutates_var(b, target_name))
+                || else_body.as_ref().map(|b| body_mutates_var(b, target_name)).unwrap_or(false)
+        }
+        Stmt::While { body, .. } | Stmt::ForRange { body, .. } | Stmt::ForEach { body, .. } => {
+            body_mutates_var(body, target_name)
+        }
+        _ => false,
+    })
 }
 
 fn eval_int_lit(expr: &Expr) -> Option<i64> {

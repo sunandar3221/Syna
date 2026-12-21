@@ -1,19 +1,23 @@
 use syna::{transpile, Language};
 
-const ALL_LANGS: [Language; 4] = Language::ALL;
+const ALL_LANGS: [Language; 6] = Language::ALL;
 
 #[test]
-fn test_all_16_pairs_basic() {
+fn test_all_36_pairs_basic() {
     let lua_src = "-- greeting\nlocal x = 10 -- init\nprint(x)\n";
     let py_src = "# greeting\nx = 10 # init\nprint(x)\n";
     let js_src = "// greeting\nlet x = 10; // init\nconsole.log(x);\n";
     let rs_src = "fn main() {\n    // greeting\n    let x = 10; // init\n    println!(\"{}\", x);\n}\n";
+    let luai_src = "-- greeting\nlokal x = 10 -- init\ncetak(x)\n";
+    let fsn_src = "# greeting\nvar x = 10 # init\nprint(x)\n";
 
     let sources = [
         (Language::Lua, lua_src),
         (Language::Python, py_src),
         (Language::JavaScript, js_src),
         (Language::Rust, rs_src),
+        (Language::Luai, luai_src),
+        (Language::Fasthon, fsn_src),
     ];
 
     for (from, src) in sources {
@@ -23,8 +27,12 @@ fn test_all_16_pairs_basic() {
             assert!(out.contains("greeting"), "{} -> {} lost leading comment:\n{}", from, to, out);
             assert!(out.contains("init"), "{} -> {} lost inline comment:\n{}", from, to, out);
             match to {
-                Language::Lua => assert!(out.contains("-- greeting"), "missing Lua comment:\n{}", out),
-                Language::Python => assert!(out.contains("# greeting"), "missing Python comment:\n{}", out),
+                Language::Lua | Language::Luai => {
+                    assert!(out.contains("-- greeting"), "missing Lua/Luai comment:\n{}", out)
+                }
+                Language::Python | Language::Fasthon => {
+                    assert!(out.contains("# greeting"), "missing Python/Fasthon comment:\n{}", out)
+                }
                 Language::JavaScript | Language::Rust => {
                     assert!(out.contains("// greeting"), "missing C-style comment:\n{}", out)
                 }
@@ -161,4 +169,75 @@ print(scores[\"alice\"])
     let rs_out = transpile(py_src, Language::Python, Language::Rust).unwrap();
     assert!(rs_out.contains("scores.insert("), "expected HashMap::insert:\n{}", rs_out);
     assert!(!rs_out.contains("as usize"), "string key should not cast as usize:\n{}", rs_out);
+}
+
+#[test]
+fn test_luai_keywords_and_stdlib() {
+    let luai_src = "\
+-- Fungsi sederhana Luai
+lokal fungsi tambah(a, b)
+    kembalikan a + b
+selesai
+
+lokal daftar = {1, 2, 3}
+tabel.sisip(daftar, 4)
+cetak(tambah(daftar[1], matematika.mutlak(-5)))
+";
+    let py_out = transpile(luai_src, Language::Luai, Language::Python).unwrap();
+    assert!(py_out.contains("def tambah(a, b):"), "py:\n{}", py_out);
+    assert!(py_out.contains("daftar.append(4)"), "py:\n{}", py_out);
+    assert!(py_out.contains("abs(-5)"), "py:\n{}", py_out);
+
+    let back_luai = transpile(&py_out, Language::Python, Language::Luai).unwrap();
+    assert!(back_luai.contains("fungsi tambah"), "luai:\n{}", back_luai);
+    assert!(back_luai.contains("kembalikan"), "luai:\n{}", back_luai);
+    assert!(back_luai.contains("tabel.sisip"), "luai:\n{}", back_luai);
+    assert!(back_luai.contains("matematika.mutlak"), "luai:\n{}", back_luai);
+}
+
+#[test]
+fn test_fasthon_syntax_and_interpolation() {
+    let fsn_src = "\
+# Program Fasthon
+nama = \"Syna\"
+print \"Halo ${nama}\"
+fn kali(a, b)
+    return a * b
+end
+hasil = 0
+for i = 1 to 4 do
+    hasil += kali(i, 2)
+end
+print(hasil)
+";
+    let py_out = transpile(fsn_src, Language::Fasthon, Language::Python).unwrap();
+    assert!(py_out.contains("def kali(a, b):"), "py:\n{}", py_out);
+    assert!(py_out.contains("for i in range(1, 5):"), "py:\n{}", py_out);
+    assert!(py_out.contains("Halo "), "py:\n{}", py_out);
+
+    let back_fsn = transpile(&py_out, Language::Python, Language::Fasthon).unwrap();
+    assert!(back_fsn.contains("fn kali(a, b)"), "fsn:\n{}", back_fsn);
+    assert!(back_fsn.contains("end"), "fsn:\n{}", back_fsn);
+}
+
+#[test]
+fn test_project_folder_conversion() {
+    let base = std::env::temp_dir().join("syna_proj_test");
+    let in_dir = base.join("in");
+    let out_dir = base.join("out");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(in_dir.join("sub")).unwrap();
+
+    std::fs::write(in_dir.join("main.py"), "# main\nprint(1 + 2)\n").unwrap();
+    std::fs::write(in_dir.join("sub/helper.luai"), "-- helper\ncetak(5)\n").unwrap();
+    std::fs::write(in_dir.join("README.md"), "# Demo\n").unwrap();
+
+    let report = syna::transpile_directory(&in_dir, &out_dir, None, Language::Rust, false).unwrap();
+    assert_eq!(report.converted, 2);
+    assert_eq!(report.copied, 1);
+    assert!(out_dir.join("main.rs").exists());
+    assert!(out_dir.join("sub/helper.rs").exists());
+    assert!(out_dir.join("README.md").exists());
+
+    let _ = std::fs::remove_dir_all(&base);
 }

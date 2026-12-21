@@ -5,10 +5,12 @@ SYNA="${1:-./target/release/syna}"
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
-echo "=== Syna Cross-Language Execution Parity Test (Complex Suite) ==="
+echo "=== Syna Cross-Language Execution & Complex Rust Compile Parity Test ==="
 
 # 1. Complex Python source
 cat > "$TMPDIR/sample.py" <<'EOF'
+import math
+
 # Calculate factorial recursively
 def factorial(n):
     if n <= 1:
@@ -46,7 +48,16 @@ name = "Syna"
 print(name.upper(), name.lower())
 if "yn" in name:
     print("found", "yes")
-print("math", abs(-7), min(3, 9), max(3, 9))
+print("math", abs(-7), min(3, 9), max(3, 9), math.floor(math.sqrt(9 + 16)))
+
+# String append & HashMap
+msg = "hi"
+msg += "!"
+print(msg)
+
+scores = {"a": 10, "b": 20}
+scores["c"] = 30
+print("score", scores["a"] + scores["b"] + scores["c"])
 EOF
 
 # 2. Complex Lua source
@@ -70,7 +81,42 @@ end
 print("clamped", total)
 EOF
 
-# 3. Complex JavaScript source
+# 3. Complex Luai source
+cat > "$TMPDIR/sample.luai" <<'EOF'
+--[[ Fungsi pembatas nilai ]]
+lokal fungsi batas(x, lo, hi)
+    jika x < lo maka
+        kembalikan lo
+    atau_jika x > hi maka
+        kembalikan hi
+    selain_itu
+        kembalikan x
+    selesai
+selesai
+
+lokal arr = {10, 20, 30, 40} -- array 1-based
+lokal total = 0
+untuk i = 1, #arr lakukan
+    total = total + batas(arr[i], 15, 35)
+selesai
+cetak("clamped", total)
+EOF
+
+# 4. Complex Fasthon source
+cat > "$TMPDIR/sample.fsn" <<'EOF'
+# Hitung jumlah kuadrat dengan Fasthon
+fn square(x)
+    return x * x
+end
+
+total = 0
+for i = 1 to 5 do
+    total += square(i)
+end
+print("sq_sum", total)
+EOF
+
+# 5. Complex JavaScript source
 cat > "$TMPDIR/sample.js" <<'EOF'
 /* Filter even numbers */
 function isEven(n) {
@@ -88,7 +134,7 @@ for (const v of list) {
 console.log("evens", evens);
 EOF
 
-# 4. Complex Rust source
+# 6. Complex Rust source
 cat > "$TMPDIR/sample.rs" <<'EOF'
 /* Square helper */
 fn square(x: i64) -> i64 {
@@ -158,7 +204,26 @@ EXP_RS="$(printf "sq_sum 55")"
 
 run_suite "$TMPDIR/sample.py" python "$EXP_PY" "Calculate factorial recursively"
 run_suite "$TMPDIR/sample.lua" lua "$EXP_LUA" "Clamp helper"
+run_suite "$TMPDIR/sample.luai" luai "$EXP_LUA" "Fungsi pembatas nilai"
+run_suite "$TMPDIR/sample.fsn" fasthon "$EXP_RS" "Hitung jumlah kuadrat"
 run_suite "$TMPDIR/sample.js" js "$EXP_JS" "Filter even numbers"
 run_suite "$TMPDIR/sample.rs" rust "$EXP_RS" "Square helper"
 
-echo "=== All 16 complex parity tests passed 100%! ==="
+# 7. Whole-project folder conversion test
+mkdir -p "$TMPDIR/proj_in/sub"
+cp "$TMPDIR/sample.lua" "$TMPDIR/proj_in/clamp.lua"
+cp "$TMPDIR/sample.luai" "$TMPDIR/proj_in/sub/batas.luai"
+cp "$TMPDIR/sample.fsn" "$TMPDIR/proj_in/sq.fsn"
+echo "# Asset" > "$TMPDIR/proj_in/README.md"
+
+"$SYNA" "$TMPDIR/proj_in" -t rust -o "$TMPDIR/proj_out"
+test -f "$TMPDIR/proj_out/clamp.rs"
+test -f "$TMPDIR/proj_out/sub/batas.rs"
+test -f "$TMPDIR/proj_out/sq.rs"
+test -f "$TMPDIR/proj_out/README.md"
+rustc "$TMPDIR/proj_out/clamp.rs" -o "$TMPDIR/proj_clamp_bin"
+rustc "$TMPDIR/proj_out/sub/batas.rs" -o "$TMPDIR/proj_batas_bin"
+rustc "$TMPDIR/proj_out/sq.rs" -o "$TMPDIR/proj_sq_bin"
+echo "PASS: whole-project folder conversion -> rust compile"
+
+echo "=== All 24 complex parity tests + folder conversion passed 100%! ==="

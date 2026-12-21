@@ -1,5 +1,7 @@
+pub mod fasthon;
 pub mod javascript;
 pub mod lua;
+pub mod luai;
 pub mod python;
 pub mod rust_lang;
 
@@ -13,5 +15,7 @@ pub fn parse(source: &str, lang: Language) -> Result<Program, SynaError> {
         Language::Python => python::parse(source),
         Language::JavaScript => javascript::parse(source),
         Language::Rust => rust_lang::parse(source),
+        Language::Luai => luai::parse(source),
+        Language::Fasthon => fasthon::parse(source),
     }
 }

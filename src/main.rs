@@ -4,7 +4,7 @@ use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process;
 
-use syna::{check, transpile, Language};
+use syna::{check, transpile, transpile_directory, Language};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -15,20 +15,21 @@ Syna {} - Universal 100%-faithful source-to-source transpiler
 
 USAGE:
     syna <input_file> -t <target> [-f <source>] [-o <output_file>] [--check] [--ast]
+    syna <input_dir>  -t <target> [-f <source>] [-o <output_dir>]  [--check]
     syna -f <source> -t <target>
     syna languages
 
 OPTIONS:
     -f, --from <lang>     Source language (auto-detected from file extension)
     -t, --to <lang>       Target language (required for transpilation)
-    -o, --output <file>   Write output to file instead of stdout
+    -o, --output <path>   Output file or directory
     --check               Parse and validate input without emitting code
     --ast                 Print the parsed intermediate representation
     -V, --version         Print version information
     -h, --help            Print this help message
 
 SUPPORTED LANGUAGES:
-    lua, python (py), javascript (js), rust (rs)",
+    lua, python (py), javascript (js), rust (rs), luai, fasthon (fsn)",
         VERSION
     );
 }
@@ -99,6 +100,49 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    // Whole-project directory conversion mode
+    if let Some(ref dir) = input_path {
+        if dir.is_dir() {
+            if do_check {
+                match transpile_directory(
+                    dir,
+                    dir,
+                    from_lang,
+                    to_lang.unwrap_or(Language::Rust),
+                    true,
+                ) {
+                    Ok(report) => {
+                        println!("OK: checked {} source file(s)", report.converted);
+                    }
+                    Err(e) => fatal(&format!("Project check error: {}", e)),
+                }
+                return;
+            }
+            let to = to_lang
+                .unwrap_or_else(|| fatal("Missing target language. Specify it with -t <lang>."));
+            let out_dir = output_path.unwrap_or_else(|| {
+                let name = dir
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "syna_out".to_string());
+                let parent = dir.parent().unwrap_or_else(|| std::path::Path::new("."));
+                parent.join(format!("{}_{}", name, to.extension()))
+            });
+            match transpile_directory(dir, &out_dir, from_lang, to, false) {
+                Ok(report) => {
+                    println!(
+                        "Done: converted {} file(s), copied {} asset(s) -> {}",
+                        report.converted,
+                        report.copied,
+                        report.output_dir.display()
+                    );
+                }
+                Err(e) => fatal(&format!("Project transpile error: {}", e)),
+            }
+            return;
+        }
     }
 
     let source = if let Some(ref path) = input_path {

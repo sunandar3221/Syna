@@ -1,5 +1,7 @@
+pub mod fasthon;
 pub mod javascript;
 pub mod lua;
+pub mod luai;
 pub mod python;
 pub mod rust_lang;
 
@@ -12,6 +14,8 @@ pub fn generate(program: &Program, target: Language) -> String {
         Language::Python => python::generate(program),
         Language::JavaScript => javascript::generate(program),
         Language::Rust => rust_lang::generate(program),
+        Language::Luai => luai::generate(program),
+        Language::Fasthon => fasthon::generate(program),
     }
 }
 
