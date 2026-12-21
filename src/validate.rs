@@ -29,8 +29,11 @@ pub fn native_syntax_check(source: &str, lang: Language) -> Result<(), SynaError
                 &tmp.to_string_lossy(),
             ],
             lang,
-        ),
-        Language::JavaScript => run_checker("node", &["--check", &tmp.to_string_lossy()], lang),
+        )
+        .unwrap_or(Ok(())),
+        Language::JavaScript => {
+            run_checker("node", &["--check", &tmp.to_string_lossy()], lang).unwrap_or(Ok(()))
+        }
         Language::Lua => {
             let script = "local f, err = loadfile(arg[1]); if not f then io.stderr:write(err .. '\\n'); os.exit(1) end";
             let res = run_checker("lua5.4", &["-e", script, &tmp.to_string_lossy()], lang);
