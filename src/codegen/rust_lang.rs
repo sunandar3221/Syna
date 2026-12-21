@@ -666,7 +666,7 @@ impl Emitter {
                 self.emit_expr(object);
                 self.out.push('[');
                 if self.is_map_index(object, index) {
-                    if matches!(index, Expr::StringLit(_)) {
+                    if matches!(index.as_ref(), Expr::StringLit(_)) {
                         self.emit_expr(index);
                     } else {
                         self.out.push('&');
