@@ -4,7 +4,7 @@ use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process;
 
-use syna::{check, transpile, transpile_directory, Language};
+use syna::{check, transpile_directory, transpile_with_warnings, Language};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -179,8 +179,11 @@ fn main() {
 
     let to = to_lang.unwrap_or_else(|| fatal("Missing target language. Specify it with -t <lang>."));
 
-    match transpile(&source, from, to) {
-        Ok(result) => {
+    match transpile_with_warnings(&source, from, to) {
+        Ok((result, warnings)) => {
+            for w in warnings {
+                eprintln!("syna warning: {}", w);
+            }
             if let Some(ref out) = output_path {
                 fs::write(out, &result)
                     .unwrap_or_else(|e| fatal(&format!("Failed to write '{}': {}", out.display(), e)));

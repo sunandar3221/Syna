@@ -30,6 +30,7 @@ impl Comment {
 pub struct Program {
     pub items: Vec<StmtNode>,
     pub has_explicit_main: bool,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

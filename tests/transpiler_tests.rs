@@ -241,3 +241,40 @@ fn test_project_folder_conversion() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_undefined_variable_warning() {
+    let lua_src = "local Nama = Yanto\nprint(\"Halo \" .. Nama)\n";
+    let (out, warnings) = syna::transpile_with_warnings(lua_src, Language::Lua, Language::Rust).unwrap();
+    assert!(out.contains("let Nama = Yanto;"), "out:\n{}", out);
+    assert!(
+        warnings.iter().any(|w| w.contains("Yanto")),
+        "expected warning for undefined 'Yanto', got: {:?}",
+        warnings
+    );
+}
+
+#[test]
+fn test_rust_stability_edge_cases() {
+    let py_src = "\
+arr = []
+arr.append(1)
+m = {}
+m[\"k\"] = 2
+x = 1 + 2.5
+s = \"Halo\"
+print(s[0])
+print(arr)
+";
+    let rs_out = transpile(py_src, Language::Python, Language::Rust).unwrap();
+    assert!(rs_out.contains("#![allow("), "expected allow header:\n{}", rs_out);
+    assert!(rs_out.contains("Vec::<i64>::new()"), "expected typed empty vec:\n{}", rs_out);
+    assert!(rs_out.contains("HashMap::<String, i64>::new()"), "expected typed empty map:\n{}", rs_out);
+    assert!(rs_out.contains("(1) as f64"), "expected mixed int/float cast:\n{}", rs_out);
+    assert!(rs_out.contains(".chars().nth("), "expected string char indexing:\n{}", rs_out);
+    assert!(rs_out.contains("{:?}"), "expected Debug format for array print:\n{}", rs_out);
+
+    // Round-trip generated Rust back through Syna parser (#![allow(...)] skipped cleanly)
+    let back_py = transpile(&rs_out, Language::Rust, Language::Python);
+    assert!(back_py.is_ok(), "round-trip failed: {:?}", back_py.err());
+}

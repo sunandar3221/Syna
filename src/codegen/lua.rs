@@ -6,6 +6,7 @@ struct Emitter {
     indent: usize,
     continue_stack: Vec<usize>,
     next_label: usize,
+    string_vars: std::collections::HashSet<String>,
 }
 
 impl Emitter {
@@ -15,6 +16,7 @@ impl Emitter {
             indent: 0,
             continue_stack: Vec::new(),
             next_label: 1,
+            string_vars: std::collections::HashSet::new(),
         }
     }
 
@@ -69,7 +71,12 @@ impl Emitter {
                 self.out.push('\n');
             }
             Stmt::BlankLine => self.out.push('\n'),
-            Stmt::VarDecl { name, value, .. } => {
+            Stmt::VarDecl { name, ty, value, .. } => {
+                if *ty == Type::String
+                    || matches!(value, Expr::StringLit(_) | Expr::Binary { op: BinOp::Concat, .. })
+                {
+                    self.string_vars.insert(name.clone());
+                }
                 self.pad();
                 self.out.push_str(&format!("local {} = ", name));
                 self.emit_expr(value);
@@ -83,7 +90,9 @@ impl Emitter {
                 match op {
                     AssignOp::Set => self.emit_expr(value),
                     AssignOp::AddSet => {
-                        if matches!(value, Expr::StringLit(_) | Expr::Binary { op: BinOp::Concat, .. }) {
+                        let is_str = matches!(target, AssignTarget::Ident(n) if self.string_vars.contains(n))
+                            || matches!(value, Expr::StringLit(_) | Expr::Binary { op: BinOp::Concat, .. });
+                        if is_str {
                             self.out.push_str(&lhs);
                             self.out.push_str(" .. ");
                             self.emit_as_string(value);

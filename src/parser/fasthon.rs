@@ -450,6 +450,7 @@ impl Parser {
         Ok(Program {
             items,
             has_explicit_main: false,
+            warnings: Vec::new(),
         })
     }
 

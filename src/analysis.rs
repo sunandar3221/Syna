@@ -92,7 +92,174 @@ pub fn analyze(program: &mut Program) {
         apply_mutability(node, &mutated);
     }
 
+    // 6. Check for undefined variable references (helpful diagnostics for typos / missing quotes)
+    let mut declared: HashSet<String> = HashSet::new();
+    for known in [
+        "math", "table", "string", "io", "os", "console", "Math", "String", "Number",
+        "HashMap", "Vec", "matematika", "tabel", "teks", "sistem", "berkas",
+    ] {
+        declared.insert(known.to_string());
+    }
+    for node in &program.items {
+        if let Stmt::FuncDecl { name, .. } = &node.stmt {
+            declared.insert(name.clone());
+        }
+    }
+    let mut warned: HashSet<String> = HashSet::new();
+    for node in &program.items {
+        check_undefined_stmt(&node.stmt, &mut declared, &mut warned, &mut program.warnings);
+    }
+
     collapse_blank_lines(&mut program.items);
+}
+
+fn check_undefined_stmt(
+    stmt: &Stmt,
+    declared: &mut HashSet<String>,
+    warned: &mut HashSet<String>,
+    warnings: &mut Vec<String>,
+) {
+    match stmt {
+        Stmt::VarDecl { name, value, .. } => {
+            check_undefined_expr(value, declared, warned, warnings);
+            declared.insert(name.clone());
+        }
+        Stmt::Assign { target, value, .. } => {
+            match target {
+                AssignTarget::Ident(n) => {
+                    if !declared.contains(n) && warned.insert(n.clone()) {
+                        warnings.push(format!(
+                            "Undefined variable '{}' (did you forget quotes \"{}\" or a variable declaration?)",
+                            n, n
+                        ));
+                    }
+                }
+                AssignTarget::Index(obj, idx) => {
+                    check_undefined_expr(obj, declared, warned, warnings);
+                    check_undefined_expr(idx, declared, warned, warnings);
+                }
+                AssignTarget::Field(obj, _) => {
+                    check_undefined_expr(obj, declared, warned, warnings);
+                }
+            }
+            check_undefined_expr(value, declared, warned, warnings);
+        }
+        Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => {
+            check_undefined_expr(e, declared, warned, warnings);
+        }
+        Stmt::If { cond, then_body, else_ifs, else_body } => {
+            check_undefined_expr(cond, declared, warned, warnings);
+            let mut inner = declared.clone();
+            for s in then_body {
+                check_undefined_stmt(&s.stmt, &mut inner, warned, warnings);
+            }
+            for (c, b) in else_ifs {
+                check_undefined_expr(c, declared, warned, warnings);
+                let mut eb = declared.clone();
+                for s in b {
+                    check_undefined_stmt(&s.stmt, &mut eb, warned, warnings);
+                }
+            }
+            if let Some(el) = else_body {
+                let mut eb = declared.clone();
+                for s in el {
+                    check_undefined_stmt(&s.stmt, &mut eb, warned, warnings);
+                }
+            }
+        }
+        Stmt::While { cond, body } => {
+            check_undefined_expr(cond, declared, warned, warnings);
+            let mut inner = declared.clone();
+            for s in body {
+                check_undefined_stmt(&s.stmt, &mut inner, warned, warnings);
+            }
+        }
+        Stmt::ForRange { var, start, end, step, body, .. } => {
+            check_undefined_expr(start, declared, warned, warnings);
+            check_undefined_expr(end, declared, warned, warnings);
+            if let Some(st) = step {
+                check_undefined_expr(st, declared, warned, warnings);
+            }
+            let mut inner = declared.clone();
+            inner.insert(var.clone());
+            for s in body {
+                check_undefined_stmt(&s.stmt, &mut inner, warned, warnings);
+            }
+        }
+        Stmt::ForEach { var, iter, body } => {
+            check_undefined_expr(iter, declared, warned, warnings);
+            let mut inner = declared.clone();
+            inner.insert(var.clone());
+            for s in body {
+                check_undefined_stmt(&s.stmt, &mut inner, warned, warnings);
+            }
+        }
+        Stmt::FuncDecl { params, body, .. } => {
+            let mut inner = declared.clone();
+            for p in params {
+                inner.insert(p.name.clone());
+            }
+            for s in body {
+                check_undefined_stmt(&s.stmt, &mut inner, warned, warnings);
+            }
+        }
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::CommentOnly(_) | Stmt::BlankLine => {}
+    }
+}
+
+fn check_undefined_expr(
+    expr: &Expr,
+    declared: &HashSet<String>,
+    warned: &mut HashSet<String>,
+    warnings: &mut Vec<String>,
+) {
+    match expr {
+        Expr::Ident(n) => {
+            if !declared.contains(n) && warned.insert(n.clone()) {
+                warnings.push(format!(
+                    "Undefined variable '{}' (did you forget quotes \"{}\" or a variable declaration?)",
+                    n, n
+                ));
+            }
+        }
+        Expr::ArrayLit(items) => {
+            for i in items {
+                check_undefined_expr(i, declared, warned, warnings);
+            }
+        }
+        Expr::MapLit(pairs) => {
+            for (k, v) in pairs {
+                check_undefined_expr(k, declared, warned, warnings);
+                check_undefined_expr(v, declared, warned, warnings);
+            }
+        }
+        Expr::Unary { expr: inner, .. } | Expr::Grouped(inner) => {
+            check_undefined_expr(inner, declared, warned, warnings);
+        }
+        Expr::Binary { left, right, .. } => {
+            check_undefined_expr(left, declared, warned, warnings);
+            check_undefined_expr(right, declared, warned, warnings);
+        }
+        Expr::Call { args, .. } | Expr::BuiltinCall { args, .. } => {
+            for a in args {
+                check_undefined_expr(a, declared, warned, warnings);
+            }
+        }
+        Expr::MethodCall { object, args, .. } => {
+            check_undefined_expr(object, declared, warned, warnings);
+            for a in args {
+                check_undefined_expr(a, declared, warned, warnings);
+            }
+        }
+        Expr::Index { object, index } => {
+            check_undefined_expr(object, declared, warned, warnings);
+            check_undefined_expr(index, declared, warned, warnings);
+        }
+        Expr::Field { object, .. } => {
+            check_undefined_expr(object, declared, warned, warnings);
+        }
+        _ => {}
+    }
 }
 
 fn collect_mutations(stmt: &Stmt, mutated: &mut HashSet<String>) {

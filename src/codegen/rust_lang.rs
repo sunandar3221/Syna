@@ -8,6 +8,7 @@ struct Emitter {
     indent: usize,
     needs_hashmap: bool,
     var_types: HashMap<String, Type>,
+    current_return_type: Type,
 }
 
 impl Emitter {
@@ -17,6 +18,7 @@ impl Emitter {
             indent: 0,
             needs_hashmap: false,
             var_types: HashMap::new(),
+            current_return_type: Type::Unknown,
         }
     }
 
@@ -100,7 +102,31 @@ impl Emitter {
                 } else {
                     self.out.push_str(&format!("let {} = ", name));
                 }
-                self.emit_owned_expr(value);
+                match value {
+                    Expr::ArrayLit(items) if items.is_empty() => {
+                        let inner_ty = match ty {
+                            Type::Array(inner) if !matches!(inner.as_ref(), Type::Unknown) => {
+                                self.rust_type(inner)
+                            }
+                            _ => "i64".to_string(),
+                        };
+                        self.out.push_str(&format!("Vec::<{}>::new()", inner_ty));
+                    }
+                    Expr::MapLit(pairs) if pairs.is_empty() => {
+                        self.needs_hashmap = true;
+                        let (kt, vt) = match ty {
+                            Type::Map(k, v)
+                                if !matches!(k.as_ref(), Type::Unknown)
+                                    && !matches!(v.as_ref(), Type::Unknown) =>
+                            {
+                                (self.rust_type(k), self.rust_type(v))
+                            }
+                            _ => ("String".to_string(), "i64".to_string()),
+                        };
+                        self.out.push_str(&format!("HashMap::<{}, {}>::new()", kt, vt));
+                    }
+                    _ => self.emit_owned_expr(value),
+                }
                 self.out.push(';');
                 self.emit_trailing(&node.trailing_comment);
             }
@@ -324,6 +350,8 @@ impl Emitter {
                 body,
             } => {
                 let saved = self.var_types.clone();
+                let saved_ret = self.current_return_type.clone();
+                self.current_return_type = return_type.clone();
                 self.pad();
                 let mut plist = Vec::new();
                 for p in params {
@@ -348,13 +376,22 @@ impl Emitter {
                 self.pad();
                 self.out.push_str("}\n");
                 self.var_types = saved;
+                self.current_return_type = saved_ret;
             }
             Stmt::Return(val) => {
                 self.pad();
                 self.out.push_str("return");
                 if let Some(e) = val {
                     self.out.push(' ');
-                    self.emit_owned_expr(e);
+                    if self.current_return_type == Type::Float
+                        && self.infer_local_type(e) == Type::Int
+                    {
+                        self.out.push_str("((");
+                        self.emit_expr(e);
+                        self.out.push_str(") as f64)");
+                    } else {
+                        self.emit_owned_expr(e);
+                    }
                 }
                 self.out.push(';');
                 self.emit_trailing(&node.trailing_comment);
@@ -369,6 +406,53 @@ impl Emitter {
                 self.out.push_str("continue;");
                 self.emit_trailing(&node.trailing_comment);
             }
+        }
+    }
+
+    fn infer_local_type(&self, expr: &Expr) -> Type {
+        match expr {
+            Expr::IntLit(_) => Type::Int,
+            Expr::FloatLit(_) => Type::Float,
+            Expr::BoolLit(_) => Type::Bool,
+            Expr::StringLit(_) => Type::String,
+            Expr::NullLit => Type::Unknown,
+            Expr::Ident(n) => self.var_types.get(n).cloned().unwrap_or(Type::Unknown),
+            Expr::ArrayLit(items) => {
+                let inner = items
+                    .first()
+                    .map(|i| self.infer_local_type(i))
+                    .unwrap_or(Type::Unknown);
+                Type::Array(Box::new(inner))
+            }
+            Expr::MapLit(_) => Type::Map(Box::new(Type::Unknown), Box::new(Type::Unknown)),
+            Expr::Unary { op: UnaryOp::Neg, expr: inner } => self.infer_local_type(inner),
+            Expr::Unary { op: UnaryOp::Not, .. } => Type::Bool,
+            Expr::Binary { op, left, right } => match op {
+                BinOp::Concat => Type::String,
+                BinOp::Div => Type::Float,
+                BinOp::FloorDiv => Type::Int,
+                BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Lte | BinOp::Gt | BinOp::Gte | BinOp::And | BinOp::Or => Type::Bool,
+                _ => {
+                    let lt = self.infer_local_type(left);
+                    let rt = self.infer_local_type(right);
+                    if lt == Type::Float || rt == Type::Float {
+                        Type::Float
+                    } else if lt == Type::Int || rt == Type::Int {
+                        Type::Int
+                    } else {
+                        Type::Unknown
+                    }
+                }
+            },
+            Expr::BuiltinCall { builtin, .. } => match builtin {
+                Builtin::Len | Builtin::ToInt => Type::Int,
+                Builtin::ToFloat | Builtin::Floor | Builtin::Ceil | Builtin::Sqrt => Type::Float,
+                Builtin::ToString | Builtin::Upper | Builtin::Lower => Type::String,
+                Builtin::Contains => Type::Bool,
+                _ => Type::Unknown,
+            },
+            Expr::Grouped(inner) => self.infer_local_type(inner),
+            _ => Type::Unknown,
         }
     }
 
@@ -534,7 +618,29 @@ impl Emitter {
                     self.out.push_str(") as u32)");
                     return;
                 }
-                self.emit_expr(left);
+                let lt = self.infer_local_type(left);
+                let rt = self.infer_local_type(right);
+                let is_mixed_num = matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Mod
+                        | BinOp::Eq
+                        | BinOp::Neq
+                        | BinOp::Lt
+                        | BinOp::Lte
+                        | BinOp::Gt
+                        | BinOp::Gte
+                ) && ((lt == Type::Float && rt == Type::Int)
+                    || (lt == Type::Int && rt == Type::Float));
+                if is_mixed_num && lt == Type::Int {
+                    self.out.push_str("((");
+                    self.emit_expr(left);
+                    self.out.push_str(") as f64)");
+                } else {
+                    self.emit_expr(left);
+                }
                 let sym = match op {
                     BinOp::Add => " + ",
                     BinOp::Sub => " - ",
@@ -553,7 +659,13 @@ impl Emitter {
                     BinOp::Or => " || ",
                 };
                 self.out.push_str(sym);
-                self.emit_expr(right);
+                if is_mixed_num && rt == Type::Int {
+                    self.out.push_str("((");
+                    self.emit_expr(right);
+                    self.out.push_str(") as f64)");
+                } else {
+                    self.emit_expr(right);
+                }
             }
             Expr::Call { callee, args } => {
                 self.out.push_str(callee);
@@ -588,8 +700,21 @@ impl Emitter {
                     if args.is_empty() {
                         self.out.push_str("println!()");
                     } else {
-                        let placeholders = vec!["{}"; args.len()].join(" ");
-                        self.out.push_str(&format!("println!(\"{}\"", placeholders));
+                        let placeholders: Vec<&str> = args
+                            .iter()
+                            .map(|a| {
+                                let t = self.infer_local_type(a);
+                                if matches!(t, Type::Array(_) | Type::Map(_, _))
+                                    || matches!(a, Expr::NullLit)
+                                {
+                                    "{:?}"
+                                } else {
+                                    "{}"
+                                }
+                            })
+                            .collect();
+                        self.out
+                            .push_str(&format!("println!(\"{}\"", placeholders.join(" ")));
                         for a in args {
                             self.out.push_str(", ");
                             self.emit_expr(a);
@@ -710,6 +835,13 @@ impl Emitter {
                 }
             },
             Expr::Index { object, index } => {
+                if self.infer_local_type(object) == Type::String {
+                    self.emit_expr(object);
+                    self.out.push_str(".chars().nth((");
+                    self.emit_expr(index);
+                    self.out.push_str(") as usize).unwrap().to_string()");
+                    return;
+                }
                 self.emit_expr(object);
                 self.out.push('[');
                 if self.is_map_index(object, index) {
@@ -820,9 +952,10 @@ pub fn generate(program: &Program) -> String {
         emitter.out.push_str("}\n");
     }
 
+    let header = "#![allow(non_snake_case, unused_variables, unused_mut, dead_code, unused_parens)]\n";
     if emitter.needs_hashmap {
-        format!("use std::collections::HashMap;\n\n{}", emitter.out)
+        format!("{}use std::collections::HashMap;\n\n{}", header, emitter.out)
     } else {
-        emitter.out
+        format!("{}\n{}", header, emitter.out)
     }
 }

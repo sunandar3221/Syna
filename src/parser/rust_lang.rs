@@ -138,6 +138,15 @@ impl Lexer {
                         col,
                     });
                 }
+                '#' if self.peek_at(1) == Some('!') || self.peek_at(1) == Some('[') => {
+                    // Skip Rust attributes like `#![allow(...)]`
+                    while let Some(c) = self.peek() {
+                        self.advance();
+                        if c == ']' || c == '\n' {
+                            break;
+                        }
+                    }
+                }
                 '/' if self.peek_at(1) == Some('*') => {
                     self.advance();
                     self.advance();
@@ -428,6 +437,7 @@ impl Parser {
         Ok(Program {
             items,
             has_explicit_main: false,
+            warnings: Vec::new(),
         })
     }
 

@@ -18,6 +18,18 @@ pub fn transpile(source: &str, from: Language, to: Language) -> Result<String, S
     Ok(codegen::generate(&program, to))
 }
 
+/// Transpile source code and return any non-fatal analysis warnings.
+pub fn transpile_with_warnings(
+    source: &str,
+    from: Language,
+    to: Language,
+) -> Result<(String, Vec<String>), SynaError> {
+    let mut program = parser::parse(source, from)?;
+    analysis::analyze(&mut program);
+    let out = codegen::generate(&program, to);
+    Ok((out, program.warnings))
+}
+
 /// Parse and analyze source code without emitting target code.
 pub fn check(source: &str, from: Language) -> Result<Program, SynaError> {
     let mut program = parser::parse(source, from)?;
