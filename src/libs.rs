@@ -254,6 +254,84 @@ pub fn advice_for(module: &str, target: Language) -> LibAdvice {
     }
 }
 
+pub fn target_import_stmt(module: &str, alias: Option<&str>, target: Language) -> Option<String> {
+    let lower = module.to_ascii_lowercase();
+    let base = lower.split('.').next().unwrap_or(&lower);
+    let base = base.split("::").next().unwrap_or(base);
+    let name = alias.unwrap_or(module);
+
+    match base {
+        "json" | "cjson" | "dkjson" | "serde_json" => match target {
+            Language::Rust => Some("use serde_json;".to_string()),
+            Language::Python => Some("import json".to_string()),
+            Language::JavaScript => None,
+            Language::Lua => Some(format!("local {} = require(\"dkjson\")", name)),
+            Language::Luai => Some(format!("lokal {} = butuh(\"dkjson\")", name)),
+            Language::Fasthon => Some("use json".to_string()),
+        },
+        "requests" | "urllib" | "axios" | "fetch" | "http" | "https" | "socket" | "net" | "reqwest" => match target {
+            Language::Rust => Some("use reqwest;".to_string()),
+            Language::Python => Some("import requests".to_string()),
+            Language::JavaScript => None,
+            Language::Lua => Some(format!("local {} = require(\"socket.http\")", name)),
+            Language::Luai => Some(format!("lokal {} = butuh(\"socket.http\")", name)),
+            Language::Fasthon => Some("use net".to_string()),
+        },
+        "fs" | "io" | "berkas" | "pathlib" => match target {
+            Language::Rust => Some("use std::fs;".to_string()),
+            Language::Python => Some("from pathlib import Path".to_string()),
+            Language::JavaScript => Some(format!("const {} = require(\"fs\");", name)),
+            Language::Lua | Language::Luai => None,
+            Language::Fasthon => Some("use io".to_string()),
+        },
+        "os" | "sys" | "sistem" | "process" | "path" => match target {
+            Language::Rust => Some("use std::env;".to_string()),
+            Language::Python => Some("import os".to_string()),
+            Language::JavaScript => Some(format!("const {} = require(\"os\");", name)),
+            Language::Lua | Language::Luai => None,
+            Language::Fasthon => Some("use os".to_string()),
+        },
+        "time" | "datetime" | "chrono" => match target {
+            Language::Rust => Some("use std::time;".to_string()),
+            Language::Python => Some("import time".to_string()),
+            Language::JavaScript | Language::Lua | Language::Luai => None,
+            Language::Fasthon => Some("use time".to_string()),
+        },
+        "random" | "rand" => match target {
+            Language::Rust => Some("use rand;".to_string()),
+            Language::Python => Some("import random".to_string()),
+            Language::JavaScript | Language::Lua | Language::Luai => None,
+            Language::Fasthon => Some("use math".to_string()),
+        },
+        "re" | "regex" => match target {
+            Language::Rust => Some("use regex;".to_string()),
+            Language::Python => Some("import re".to_string()),
+            Language::JavaScript | Language::Lua | Language::Luai | Language::Fasthon => None,
+        },
+        _ => match target {
+            Language::Rust => Some(format!("use {};", module.replace('.', "::"))),
+            Language::Python => Some(format!("import {}", module)),
+            Language::JavaScript => Some(format!("const {} = require(\"{}\");", name, module)),
+            Language::Lua => Some(format!("local {} = require(\"{}\")", name, module)),
+            Language::Luai => Some(format!("lokal {} = butuh(\"{}\")", name, module)),
+            Language::Fasthon => Some(format!("use {}", module)),
+        },
+    }
+}
+
+pub fn format_import_emission(module: &str, alias: Option<&str>, target: Language) -> (Option<String>, String) {
+    let advice = advice_for(module, target);
+    let stmt = target_import_stmt(module, alias, target);
+    let comment = format!(
+        " [Syna Library] '{}' diganti dengan '{}' di {} ({})",
+        advice.library,
+        advice.target_suggestion,
+        target.display_name(),
+        advice.how_to_replace
+    );
+    (stmt, comment)
+}
+
 pub fn format_import_comments(module: &str, alias: Option<&str>, target: Language) -> Vec<String> {
     let advice = advice_for(module, target);
     let alias_note = match alias {

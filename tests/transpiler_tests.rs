@@ -273,10 +273,34 @@ data = json.loads(\"{\\\"a\\\": 1}\")
     assert!(lua_out.contains("luasocket"), "expected luasocket suggestion:\n{}", lua_out);
 
     let luai_out = transpile(py_src, Language::Python, Language::Luai).unwrap();
-    assert!(luai_out.contains("Saran Luai"), "expected Luai-specific advice:\n{}", luai_out);
+    assert!(luai_out.contains("di Luai"), "expected Luai-specific advice:\n{}", luai_out);
+    assert!(luai_out.contains("lokal json = butuh(\"dkjson\")"), "expected Luai import:\n{}", luai_out);
 
     let fsn_out = transpile(py_src, Language::Python, Language::Fasthon).unwrap();
     assert!(fsn_out.contains("# [Syna Library]"), "expected Fasthon comment:\n{}", fsn_out);
+    assert!(rs_out.contains("use reqwest;"), "expected Rust reqwest import:\n{}", rs_out);
+    assert!(rs_out.contains("use serde_json;"), "expected Rust serde_json import:\n{}", rs_out);
+    assert!(lua_out.contains("local json = require(\"dkjson\")"), "expected Lua dkjson import:\n{}", lua_out);
+}
+
+#[test]
+fn test_fasthon_dollar_var_and_implicit_return() {
+    let fsn_src = "\
+Nama = \"Sugi\"
+print(\"Halo dunia, nama saya $Nama\")
+fn tambah a b
+    a + b
+end
+print(tambah(10, 20))
+";
+    let rs_out = transpile(fsn_src, Language::Fasthon, Language::Rust).unwrap();
+    assert!(rs_out.contains("let Nama = String::from(\"Sugi\");"), "rs:\n{}", rs_out);
+    assert!(rs_out.contains("format!"), "expected interpolated format!:\n{}", rs_out);
+    assert!(rs_out.contains("return a + b;"), "expected implicit return:\n{}", rs_out);
+
+    let py_out = transpile(fsn_src, Language::Fasthon, Language::Python).unwrap();
+    assert!(py_out.contains("str(Nama)"), "py:\n{}", py_out);
+    assert!(py_out.contains("return a + b"), "py implicit return:\n{}", py_out);
 }
 
 #[test]

@@ -184,7 +184,7 @@ impl Lexer {
                 }
                 '"' | '\'' => {
                     let s = self.read_string(ch)?;
-                    if s.contains("${") {
+                    if has_fasthon_interp(&s) {
                         out.push(Spanned { tok: Tok::InterpStr(s), line, col });
                     } else {
                         out.push(Spanned { tok: Tok::Str(s), line, col });
@@ -661,9 +661,26 @@ impl Parser {
         for p in &params {
             self.declared.insert(p.name.clone());
         }
-        let body = self.parse_block(&[Tok::End])?;
+        let mut body = self.parse_block(&[Tok::End])?;
         self.declared = saved;
         self.expect(&Tok::End)?;
+        // Support Fasthon implicit return on the last expression statement
+        if let Some(last) = body
+            .iter_mut()
+            .rev()
+            .find(|n| !matches!(n.stmt, Stmt::CommentOnly(_) | Stmt::BlankLine))
+        {
+            if let Stmt::ExprStmt(expr) = &last.stmt {
+                let is_void = matches!(
+                    expr,
+                    Expr::BuiltinCall { builtin: Builtin::Print | Builtin::Push, .. }
+                );
+                if !is_void {
+                    let ret_expr = expr.clone();
+                    last.stmt = Stmt::Return(Some(ret_expr));
+                }
+            }
+        }
         let mut node = StmtNode::new(Stmt::FuncDecl {
             name,
             params,
@@ -968,33 +985,68 @@ impl Parser {
     }
 }
 
+fn has_fasthon_interp(raw: &str) -> bool {
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '$' {
+            if let Some(&next) = chars.peek() {
+                if next == '{' || next.is_ascii_alphabetic() || next == '_' {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn desugar_interp(raw: &str) -> Result<Expr, SynaError> {
     let mut parts: Vec<Expr> = Vec::new();
     let mut buf = String::new();
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '$' && chars.peek() == Some(&'{') {
-            chars.next();
-            if !buf.is_empty() {
-                parts.push(Expr::StringLit(std::mem::take(&mut buf)));
-            }
-            let mut inner = String::new();
-            for ic in chars.by_ref() {
-                if ic == '}' {
-                    break;
+        if c == '$' {
+            if chars.peek() == Some(&'{') {
+                chars.next();
+                if !buf.is_empty() {
+                    parts.push(Expr::StringLit(std::mem::take(&mut buf)));
                 }
-                inner.push(ic);
+                let mut inner = String::new();
+                for ic in chars.by_ref() {
+                    if ic == '}' {
+                        break;
+                    }
+                    inner.push(ic);
+                }
+                let trimmed = inner.trim();
+                if !trimmed.is_empty() {
+                    let mut lex = Lexer::new(trimmed);
+                    let toks = lex.tokenize()?;
+                    let mut p = Parser::new(toks);
+                    parts.push(p.parse_expr()?);
+                }
+                continue;
+            } else if chars
+                .peek()
+                .map(|n| n.is_ascii_alphabetic() || *n == '_')
+                .unwrap_or(false)
+            {
+                if !buf.is_empty() {
+                    parts.push(Expr::StringLit(std::mem::take(&mut buf)));
+                }
+                let mut ident = String::new();
+                while let Some(&ic) = chars.peek() {
+                    if ic.is_ascii_alphanumeric() || ic == '_' {
+                        ident.push(ic);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                parts.push(Expr::Ident(ident));
+                continue;
             }
-            let trimmed = inner.trim();
-            if !trimmed.is_empty() {
-                let mut lex = Lexer::new(trimmed);
-                let toks = lex.tokenize()?;
-                let mut p = Parser::new(toks);
-                parts.push(p.parse_expr()?);
-            }
-        } else {
-            buf.push(c);
         }
+        buf.push(c);
     }
     if !buf.is_empty() || parts.is_empty() {
         parts.push(Expr::StringLit(buf));

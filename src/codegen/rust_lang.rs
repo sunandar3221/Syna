@@ -95,12 +95,16 @@ impl Emitter {
         }
         match &node.stmt {
             Stmt::Import { module, alias, .. } => {
-                for line in libs::format_import_comments(module, alias.as_deref(), Language::Rust) {
-                    self.pad();
-                    self.out.push_str("//");
-                    self.out.push_str(&line);
-                    self.out.push('\n');
+                let (stmt_opt, comment) =
+                    libs::format_import_emission(module, alias.as_deref(), Language::Rust);
+                self.pad();
+                if let Some(stmt) = stmt_opt {
+                    self.out.push_str(&stmt);
+                    self.out.push(' ');
                 }
+                self.out.push_str("//");
+                self.out.push_str(&comment);
+                self.out.push('\n');
             }
             Stmt::CommentOnly(c) => {
                 self.pad();
@@ -944,11 +948,14 @@ pub fn generate(program: &Program) -> String {
         emitter.imported_libs.insert(lib.clone());
     }
 
-    // Separate top-level functions from executable statements
+    // Separate top-level imports and functions from executable statements
+    let mut imports = Vec::new();
     let mut funcs = Vec::new();
     let mut body = Vec::new();
     for node in &program.items {
-        if matches!(node.stmt, Stmt::FuncDecl { .. }) {
+        if matches!(node.stmt, Stmt::Import { .. }) {
+            imports.push(node.clone());
+        } else if matches!(node.stmt, Stmt::FuncDecl { .. }) {
             funcs.push(node.clone());
         } else if program.has_explicit_main
             && matches!(
@@ -960,6 +967,13 @@ pub fn generate(program: &Program) -> String {
         } else {
             body.push(node.clone());
         }
+    }
+
+    for imp in &imports {
+        emitter.emit_stmt(imp);
+    }
+    if !imports.is_empty() {
+        emitter.out.push('\n');
     }
 
     for f in &funcs {

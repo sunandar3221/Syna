@@ -90,12 +90,16 @@ impl Emitter {
         }
         match &node.stmt {
             Stmt::Import { module, alias, .. } => {
-                for line in libs::format_import_comments(module, alias.as_deref(), Language::Python) {
-                    self.pad();
-                    self.out.push('#');
-                    self.out.push_str(&line);
-                    self.out.push('\n');
+                let (stmt_opt, comment) =
+                    libs::format_import_emission(module, alias.as_deref(), Language::Python);
+                self.pad();
+                if let Some(stmt) = stmt_opt {
+                    self.out.push_str(&stmt);
+                    self.out.push(' ');
                 }
+                self.out.push('#');
+                self.out.push_str(&comment);
+                self.out.push('\n');
             }
             Stmt::CommentOnly(c) => {
                 self.emit_comment(c, true);
