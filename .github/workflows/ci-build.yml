@@ -1,0 +1,73 @@
+name: CI and Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Lua 5.4
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+
+      - name: Run cargo tests
+        run: cargo test --verbose
+
+      - name: Build release binary (host)
+        run: cargo build --release
+
+      - name: Run cross-language execution parity tests
+        run: bash tests/parity_test.sh ./target/release/syna
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Build x86_64-unknown-linux-gnu release
+        run: cargo build --release
+
+      - name: Build aarch64-linux-android release
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR="$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n1)"
+          fi
+          echo "Using NDK: $NDK_DIR"
+          LINKER="$(find "$NDK_DIR" -name "aarch64-linux-android24-clang" -type f | head -n1)"
+          if [ -z "$LINKER" ]; then
+            LINKER="$(find "$NDK_DIR" -name "aarch64-linux-android*-clang" -type f | sort -V | head -n1)"
+          fi
+          echo "Using linker: $LINKER"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LINKER"
+          export CC_aarch64_linux_android="$LINKER"
+          cargo build --release --target aarch64-linux-android
+
+      - name: Upload Android aarch64 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: syna-aarch64-linux-android
+          path: target/aarch64-linux-android/release/syna
+
+      - name: Upload Linux x86_64 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: syna-x86_64-unknown-linux-gnu
+          path: target/release/syna

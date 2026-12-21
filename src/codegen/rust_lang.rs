@@ -1,0 +1,635 @@
+use std::collections::HashMap;
+
+use crate::codegen::{escape_str, format_float};
+use crate::ir::*;
+
+struct Emitter {
+    out: String,
+    indent: usize,
+    needs_hashmap: bool,
+    var_types: HashMap<String, Type>,
+}
+
+impl Emitter {
+    fn new() -> Self {
+        Self {
+            out: String::new(),
+            indent: 0,
+            needs_hashmap: false,
+            var_types: HashMap::new(),
+        }
+    }
+
+    fn pad(&mut self) {
+        for _ in 0..self.indent {
+            self.out.push_str("    ");
+        }
+    }
+
+    fn emit_comment(&mut self, c: &Comment) {
+        match c.kind {
+            CommentKind::Line => {
+                self.out.push_str("//");
+                self.out.push_str(&c.text);
+            }
+            CommentKind::Block => {
+                self.out.push_str("/*");
+                self.out.push_str(&c.text);
+                self.out.push_str("*/");
+            }
+        }
+    }
+
+    fn emit_trailing(&mut self, trailing: &Option<Comment>) {
+        if let Some(c) = trailing {
+            self.out.push(' ');
+            self.emit_comment(c);
+        }
+        self.out.push('\n');
+    }
+
+    fn rust_type(&mut self, ty: &Type) -> String {
+        match ty {
+            Type::Int | Type::Unknown => "i64".to_string(),
+            Type::Float => "f64".to_string(),
+            Type::Bool => "bool".to_string(),
+            Type::String => "String".to_string(),
+            Type::Void => "()".to_string(),
+            Type::Array(inner) => format!("Vec<{}>", self.rust_type(inner)),
+            Type::Map(k, v) => {
+                self.needs_hashmap = true;
+                format!("HashMap<{}, {}>", self.rust_type(k), self.rust_type(v))
+            }
+        }
+    }
+
+    fn emit_block(&mut self, stmts: &[StmtNode]) {
+        for node in stmts {
+            self.emit_stmt(node);
+        }
+    }
+
+    fn emit_stmt(&mut self, node: &StmtNode) {
+        if matches!(node.stmt, Stmt::BlankLine) {
+            self.out.push('\n');
+            return;
+        }
+        for c in &node.leading_comments {
+            self.pad();
+            self.emit_comment(c);
+            self.out.push('\n');
+        }
+        match &node.stmt {
+            Stmt::CommentOnly(c) => {
+                self.pad();
+                self.emit_comment(c);
+                self.out.push('\n');
+            }
+            Stmt::BlankLine => self.out.push('\n'),
+            Stmt::VarDecl {
+                name,
+                ty,
+                value,
+                mutable,
+                ..
+            } => {
+                self.var_types.insert(name.clone(), ty.clone());
+                self.pad();
+                if *mutable {
+                    self.out.push_str(&format!("let mut {} = ", name));
+                } else {
+                    self.out.push_str(&format!("let {} = ", name));
+                }
+                self.emit_owned_expr(value);
+                self.out.push(';');
+                self.emit_trailing(&node.trailing_comment);
+            }
+            Stmt::Assign { target, op, value } => {
+                self.pad();
+                self.emit_target(target);
+                let op_str = match op {
+                    AssignOp::Set => " = ",
+                    AssignOp::AddSet => " += ",
+                    AssignOp::SubSet => " -= ",
+                    AssignOp::MulSet => " *= ",
+                    AssignOp::DivSet => " /= ",
+                    AssignOp::ModSet => " %= ",
+                };
+                self.out.push_str(op_str);
+                self.emit_owned_expr(value);
+                self.out.push(';');
+                self.emit_trailing(&node.trailing_comment);
+            }
+            Stmt::ExprStmt(expr) => {
+                self.pad();
+                self.emit_expr(expr);
+                self.out.push(';');
+                self.emit_trailing(&node.trailing_comment);
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_ifs,
+                else_body,
+            } => {
+                self.pad();
+                self.out.push_str("if ");
+                self.emit_expr(cond);
+                self.out.push_str(" {");
+                self.emit_trailing(&node.trailing_comment);
+                self.indent += 1;
+                self.emit_block(then_body);
+                self.indent -= 1;
+                self.pad();
+                self.out.push('}');
+                for (c, b) in else_ifs {
+                    self.out.push_str(" else if ");
+                    self.emit_expr(c);
+                    self.out.push_str(" {\n");
+                    self.indent += 1;
+                    self.emit_block(b);
+                    self.indent -= 1;
+                    self.pad();
+                    self.out.push('}');
+                }
+                if let Some(eb) = else_body {
+                    self.out.push_str(" else {\n");
+                    self.indent += 1;
+                    self.emit_block(eb);
+                    self.indent -= 1;
+                    self.pad();
+                    self.out.push('}');
+                }
+                self.out.push('\n');
+            }
+            Stmt::While { cond, body } => {
+                self.pad();
+                self.out.push_str("while ");
+                self.emit_expr(cond);
+                self.out.push_str(" {");
+                self.emit_trailing(&node.trailing_comment);
+                self.indent += 1;
+                self.emit_block(body);
+                self.indent -= 1;
+                self.pad();
+                self.out.push_str("}\n");
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                step,
+                inclusive,
+                body,
+            } => {
+                self.var_types.insert(var.clone(), Type::Int);
+                if let Some(st) = step {
+                    let is_neg = is_negative_expr(st);
+                    let cmp = match (is_neg, inclusive) {
+                        (false, false) => "<",
+                        (false, true) => "<=",
+                        (true, false) => ">",
+                        (true, true) => ">=",
+                    };
+                    self.pad();
+                    self.out.push_str(&format!("let mut {} = ", var));
+                    self.emit_expr(start);
+                    self.out.push(';');
+                    self.emit_trailing(&node.trailing_comment);
+                    self.pad();
+                    self.out.push_str(&format!("while {} {} ", var, cmp));
+                    self.emit_expr(end);
+                    self.out.push_str(" {\n");
+                    self.indent += 1;
+                    self.emit_block(body);
+                    self.pad();
+                    self.out.push_str(&format!("{} += ", var));
+                    self.emit_expr(st);
+                    self.out.push_str(";\n");
+                    self.indent -= 1;
+                    self.pad();
+                    self.out.push_str("}\n");
+                } else {
+                    self.pad();
+                    self.out.push_str(&format!("for {} in ", var));
+                    self.emit_expr(start);
+                    self.out.push_str(if *inclusive { "..=" } else { ".." });
+                    self.emit_expr(end);
+                    self.out.push_str(" {");
+                    self.emit_trailing(&node.trailing_comment);
+                    self.indent += 1;
+                    self.emit_block(body);
+                    self.indent -= 1;
+                    self.pad();
+                    self.out.push_str("}\n");
+                }
+            }
+            Stmt::ForEach { var, iter, body } => {
+                self.pad();
+                self.out.push_str(&format!("for {} in ", var));
+                self.emit_expr(iter);
+                self.out.push_str(".iter() {");
+                self.emit_trailing(&node.trailing_comment);
+                self.indent += 1;
+                self.emit_block(body);
+                self.indent -= 1;
+                self.pad();
+                self.out.push_str("}\n");
+            }
+            Stmt::FuncDecl {
+                name,
+                params,
+                return_type,
+                body,
+            } => {
+                let saved = self.var_types.clone();
+                self.pad();
+                let mut plist = Vec::new();
+                for p in params {
+                    let rt = self.rust_type(&p.ty);
+                    self.var_types.insert(p.name.clone(), p.ty.clone());
+                    plist.push(format!("{}: {}", p.name, rt));
+                }
+                self.out.push_str(&format!("fn {}({})", name, plist.join(", ")));
+                if !matches!(return_type, Type::Void | Type::Unknown) {
+                    let rt = self.rust_type(return_type);
+                    self.out.push_str(&format!(" -> {}", rt));
+                }
+                self.out.push_str(" {");
+                self.emit_trailing(&node.trailing_comment);
+                self.indent += 1;
+                self.emit_block(body);
+                self.indent -= 1;
+                self.pad();
+                self.out.push_str("}\n");
+                self.var_types = saved;
+            }
+            Stmt::Return(val) => {
+                self.pad();
+                self.out.push_str("return");
+                if let Some(e) = val {
+                    self.out.push(' ');
+                    self.emit_owned_expr(e);
+                }
+                self.out.push(';');
+                self.emit_trailing(&node.trailing_comment);
+            }
+            Stmt::Break => {
+                self.pad();
+                self.out.push_str("break;");
+                self.emit_trailing(&node.trailing_comment);
+            }
+            Stmt::Continue => {
+                self.pad();
+                self.out.push_str("continue;");
+                self.emit_trailing(&node.trailing_comment);
+            }
+        }
+    }
+
+    fn emit_target(&mut self, target: &AssignTarget) {
+        match target {
+            AssignTarget::Ident(n) => self.out.push_str(n),
+            AssignTarget::Index(obj, idx) => {
+                self.emit_expr(obj);
+                self.out.push('[');
+                self.emit_expr(idx);
+                self.out.push_str(" as usize]");
+            }
+            AssignTarget::Field(obj, f) => {
+                self.emit_expr(obj);
+                self.out.push('.');
+                self.out.push_str(f);
+            }
+        }
+    }
+
+    fn emit_owned_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::StringLit(s) => {
+                self.out.push_str("String::from(\"");
+                self.out.push_str(&escape_str(s));
+                self.out.push_str("\")");
+            }
+            Expr::Ident(name) => {
+                self.out.push_str(name);
+                if let Some(ty) = self.var_types.get(name) {
+                    if !ty.is_copy() && !matches!(ty, Type::Unknown) {
+                        self.out.push_str(".clone()");
+                    }
+                }
+            }
+            _ => self.emit_expr(expr),
+        }
+    }
+
+    fn emit_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::IntLit(n) => self.out.push_str(&n.to_string()),
+            Expr::FloatLit(f) => self.out.push_str(&format_float(*f)),
+            Expr::BoolLit(b) => self.out.push_str(if *b { "true" } else { "false" }),
+            Expr::StringLit(s) => {
+                self.out.push('"');
+                self.out.push_str(&escape_str(s));
+                self.out.push('"');
+            }
+            Expr::NullLit => self.out.push_str("()"),
+            Expr::Ident(n) => self.out.push_str(n),
+            Expr::ArrayLit(items) => {
+                self.out.push_str("vec![");
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    self.emit_owned_expr(item);
+                }
+                self.out.push(']');
+            }
+            Expr::MapLit(pairs) => {
+                self.needs_hashmap = true;
+                self.out.push_str("HashMap::from([");
+                for (i, (k, v)) in pairs.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    self.out.push('(');
+                    self.emit_owned_expr(k);
+                    self.out.push_str(", ");
+                    self.emit_owned_expr(v);
+                    self.out.push(')');
+                }
+                self.out.push_str("])");
+            }
+            Expr::Unary { op, expr: inner } => match op {
+                UnaryOp::Neg => {
+                    self.out.push('-');
+                    self.emit_expr(inner);
+                }
+                UnaryOp::Not => {
+                    self.out.push('!');
+                    self.emit_expr(inner);
+                }
+            },
+            Expr::Binary { op, left, right } => {
+                if *op == BinOp::Concat {
+                    self.out.push_str("format!(\"{}{}\", ");
+                    self.emit_expr(left);
+                    self.out.push_str(", ");
+                    self.emit_expr(right);
+                    self.out.push(')');
+                    return;
+                }
+                if *op == BinOp::Pow {
+                    self.out.push('(');
+                    self.emit_expr(left);
+                    self.out.push_str(").pow((");
+                    self.emit_expr(right);
+                    self.out.push_str(") as u32)");
+                    return;
+                }
+                self.emit_expr(left);
+                let sym = match op {
+                    BinOp::Add => " + ",
+                    BinOp::Sub => " - ",
+                    BinOp::Mul => " * ",
+                    BinOp::Div | BinOp::FloorDiv => " / ",
+                    BinOp::Mod => " % ",
+                    BinOp::Pow => " ^ ",
+                    BinOp::Concat => " + ",
+                    BinOp::Eq => " == ",
+                    BinOp::Neq => " != ",
+                    BinOp::Lt => " < ",
+                    BinOp::Lte => " <= ",
+                    BinOp::Gt => " > ",
+                    BinOp::Gte => " >= ",
+                    BinOp::And => " && ",
+                    BinOp::Or => " || ",
+                };
+                self.out.push_str(sym);
+                self.emit_expr(right);
+            }
+            Expr::Call { callee, args } => {
+                self.out.push_str(callee);
+                self.out.push('(');
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    self.emit_owned_expr(a);
+                }
+                self.out.push(')');
+            }
+            Expr::MethodCall {
+                object,
+                method,
+                args,
+            } => {
+                self.emit_expr(object);
+                self.out.push('.');
+                self.out.push_str(method);
+                self.out.push('(');
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    self.emit_owned_expr(a);
+                }
+                self.out.push(')');
+            }
+            Expr::BuiltinCall { builtin, args } => match builtin {
+                Builtin::Print => {
+                    if args.is_empty() {
+                        self.out.push_str("println!()");
+                    } else {
+                        let placeholders = vec!["{}"; args.len()].join(" ");
+                        self.out.push_str(&format!("println!(\"{}\"", placeholders));
+                        for a in args {
+                            self.out.push_str(", ");
+                            self.emit_expr(a);
+                        }
+                        self.out.push(')');
+                    }
+                }
+                Builtin::Len => {
+                    if let Some(a) = args.first() {
+                        self.out.push('(');
+                        self.emit_expr(a);
+                        self.out.push_str(".len() as i64)");
+                    }
+                }
+                Builtin::Push => {
+                    if args.len() >= 2 {
+                        self.emit_expr(&args[0]);
+                        self.out.push_str(".push(");
+                        self.emit_owned_expr(&args[1]);
+                        self.out.push(')');
+                    }
+                }
+                Builtin::Pop => {
+                    if let Some(a) = args.first() {
+                        self.emit_expr(a);
+                        self.out.push_str(".pop()");
+                    }
+                }
+                Builtin::Abs => {
+                    if let Some(a) = args.first() {
+                        self.out.push('(');
+                        self.emit_expr(a);
+                        self.out.push_str(").abs()");
+                    }
+                }
+                Builtin::Floor => {
+                    if let Some(a) = args.first() {
+                        self.out.push('(');
+                        self.emit_expr(a);
+                        self.out.push_str(" as f64).floor()");
+                    }
+                }
+                Builtin::Ceil => {
+                    if let Some(a) = args.first() {
+                        self.out.push('(');
+                        self.emit_expr(a);
+                        self.out.push_str(" as f64).ceil()");
+                    }
+                }
+                Builtin::Sqrt => {
+                    if let Some(a) = args.first() {
+                        self.out.push('(');
+                        self.emit_expr(a);
+                        self.out.push_str(" as f64).sqrt()");
+                    }
+                }
+                Builtin::Min => {
+                    if args.len() >= 2 {
+                        self.out.push('(');
+                        self.emit_expr(&args[0]);
+                        self.out.push_str(").min(");
+                        self.emit_expr(&args[1]);
+                        self.out.push(')');
+                    }
+                }
+                Builtin::Max => {
+                    if args.len() >= 2 {
+                        self.out.push('(');
+                        self.emit_expr(&args[0]);
+                        self.out.push_str(").max(");
+                        self.emit_expr(&args[1]);
+                        self.out.push(')');
+                    }
+                }
+                Builtin::ToString => {
+                    if let Some(a) = args.first() {
+                        self.out.push('(');
+                        self.emit_expr(a);
+                        self.out.push_str(").to_string()");
+                    }
+                }
+                Builtin::ToInt => {
+                    if let Some(a) = args.first() {
+                        self.out.push('(');
+                        self.emit_expr(a);
+                        self.out.push_str(" as i64)");
+                    }
+                }
+                Builtin::ToFloat => {
+                    if let Some(a) = args.first() {
+                        self.out.push('(');
+                        self.emit_expr(a);
+                        self.out.push_str(" as f64)");
+                    }
+                }
+                Builtin::Upper => {
+                    if let Some(a) = args.first() {
+                        self.emit_expr(a);
+                        self.out.push_str(".to_uppercase()");
+                    }
+                }
+                Builtin::Lower => {
+                    if let Some(a) = args.first() {
+                        self.emit_expr(a);
+                        self.out.push_str(".to_lowercase()");
+                    }
+                }
+                Builtin::Contains => {
+                    if args.len() >= 2 {
+                        self.emit_expr(&args[0]);
+                        self.out.push_str(".contains(");
+                        match &args[1] {
+                            Expr::StringLit(_) => self.emit_expr(&args[1]),
+                            other => {
+                                self.out.push('&');
+                                self.emit_expr(other);
+                            }
+                        }
+                        self.out.push(')');
+                    }
+                }
+            },
+            Expr::Index { object, index } => {
+                self.emit_expr(object);
+                self.out.push('[');
+                self.emit_expr(index);
+                self.out.push_str(" as usize]");
+            }
+            Expr::Field { object, field } => {
+                self.emit_expr(object);
+                self.out.push('.');
+                self.out.push_str(field);
+            }
+            Expr::Grouped(inner) => {
+                self.out.push('(');
+                self.emit_expr(inner);
+                self.out.push(')');
+            }
+        }
+    }
+}
+
+fn is_negative_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::IntLit(n) => *n < 0,
+        Expr::Unary { op: UnaryOp::Neg, .. } => true,
+        _ => false,
+    }
+}
+
+pub fn generate(program: &Program) -> String {
+    let mut emitter = Emitter::new();
+
+    // Separate top-level functions from executable statements
+    let mut funcs = Vec::new();
+    let mut body = Vec::new();
+    for node in &program.items {
+        if matches!(node.stmt, Stmt::FuncDecl { .. }) {
+            funcs.push(node.clone());
+        } else if program.has_explicit_main
+            && matches!(
+                &node.stmt,
+                Stmt::ExprStmt(Expr::Call { callee, args }) if callee == "main" && args.is_empty()
+            )
+        {
+            // Omit bare top-level `main()` call in Rust
+        } else {
+            body.push(node.clone());
+        }
+    }
+
+    for f in &funcs {
+        emitter.emit_stmt(f);
+        emitter.out.push('\n');
+    }
+
+    if !program.has_explicit_main {
+        emitter.out.push_str("fn main() {\n");
+        emitter.indent = 1;
+        emitter.emit_block(&body);
+        emitter.indent = 0;
+        emitter.out.push_str("}\n");
+    }
+
+    if emitter.needs_hashmap {
+        format!("use std::collections::HashMap;\n\n{}", emitter.out)
+    } else {
+        emitter.out
+    }
+}
