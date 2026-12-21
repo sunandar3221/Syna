@@ -150,6 +150,7 @@ impl Lexer {
                     }
                     if next == '#' {
                         // Emit Dedent tokens if the comment line is less indented than current block
+                        let mut did_dedent = false;
                         while indent < *self.indent_stack.last().unwrap_or(&0) {
                             self.indent_stack.pop();
                             out.push(Spanned {
@@ -157,6 +158,7 @@ impl Lexer {
                                 line,
                                 col: indent + 1,
                             });
+                            did_dedent = true;
                         }
                         // Comment line: emit comment without pushing a new Indent level
                         self.pos = save;
@@ -175,6 +177,9 @@ impl Lexer {
                             line,
                             col: indent + 1,
                         });
+                        if did_dedent {
+                            self.at_line_start = true;
+                        }
                         continue;
                     }
                     // Consume leading whitespace and adjust indent stack
@@ -556,6 +561,14 @@ impl Parser {
                 }
                 Tok::Dedent => {
                     self.advance();
+                }
+                Tok::Def => {
+                    blank_count = 0;
+                    let mut node = self.parse_def()?;
+                    if !pending_comments.is_empty() {
+                        node.leading_comments = std::mem::take(&mut pending_comments);
+                    }
+                    stmts.push(node);
                 }
                 _ => {
                     blank_count = 0;
