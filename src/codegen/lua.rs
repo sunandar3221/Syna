@@ -314,6 +314,11 @@ impl Emitter {
         match index {
             Expr::StringLit(_) => self.emit_expr(index),
             Expr::IntLit(n) => self.out.push_str(&(n + 1).to_string()),
+            Expr::Binary {
+                op: BinOp::Sub,
+                left,
+                right,
+            } if matches!(right.as_ref(), Expr::IntLit(1)) => self.emit_expr(left),
             other => {
                 self.emit_expr(other);
                 self.out.push_str(" + 1");
@@ -458,7 +463,7 @@ impl Emitter {
                 Builtin::Contains => {
                     self.out.push_str("(string.find(");
                     self.emit_args(args);
-                    self.out.push_str(") ~= nil)");
+                    self.out.push_str(", 1, true) ~= nil)");
                 }
             },
             Expr::Index { object, index } => {
@@ -481,7 +486,16 @@ impl Emitter {
     }
 
     fn emit_as_string(&mut self, expr: &Expr) {
-        if matches!(expr, Expr::StringLit(_)) {
+        let already_str = matches!(
+            expr,
+            Expr::StringLit(_)
+                | Expr::Binary { op: BinOp::Concat, .. }
+                | Expr::BuiltinCall {
+                    builtin: Builtin::ToString | Builtin::Upper | Builtin::Lower,
+                    ..
+                }
+        );
+        if already_str {
             self.emit_expr(expr);
         } else {
             self.out.push_str("tostring(");

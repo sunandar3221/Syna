@@ -106,6 +106,20 @@ impl Emitter {
             }
             Stmt::Assign { target, op, value } => {
                 self.pad();
+                if *op == AssignOp::Set {
+                    if let AssignTarget::Index(obj, idx) = target {
+                        if self.is_map_index(obj, idx) {
+                            self.emit_expr(obj);
+                            self.out.push_str(".insert(");
+                            self.emit_owned_expr(idx);
+                            self.out.push_str(", ");
+                            self.emit_owned_expr(value);
+                            self.out.push_str(");");
+                            self.emit_trailing(&node.trailing_comment);
+                            return;
+                        }
+                    }
+                }
                 self.emit_target(target);
                 let op_str = match op {
                     AssignOp::Set => " = ",
@@ -184,6 +198,52 @@ impl Emitter {
             } => {
                 self.var_types.insert(var.clone(), Type::Int);
                 if let Some(st) = step {
+                    if let Some(step_val) = eval_int_lit(st) {
+                        if step_val > 0 {
+                            self.pad();
+                            self.out.push_str(&format!("for {} in (", var));
+                            self.emit_expr(start);
+                            self.out.push_str(if *inclusive { "..=" } else { ".." });
+                            self.emit_expr(end);
+                            self.out.push(')');
+                            if step_val > 1 {
+                                self.out.push_str(&format!(".step_by({})", step_val));
+                            }
+                            self.out.push_str(" {");
+                            self.emit_trailing(&node.trailing_comment);
+                            self.indent += 1;
+                            self.emit_block(body);
+                            self.indent -= 1;
+                            self.pad();
+                            self.out.push_str("}\n");
+                            return;
+                        } else if step_val < 0 {
+                            self.pad();
+                            self.out.push_str(&format!("for {} in (", var));
+                            if *inclusive {
+                                self.emit_expr(end);
+                            } else if let Some(ev) = eval_int_lit(end) {
+                                self.out.push_str(&(ev + 1).to_string());
+                            } else {
+                                self.emit_expr(end);
+                                self.out.push_str(" + 1");
+                            }
+                            self.out.push_str("..=");
+                            self.emit_expr(start);
+                            self.out.push_str(").rev()");
+                            if step_val < -1 {
+                                self.out.push_str(&format!(".step_by({})", -step_val));
+                            }
+                            self.out.push_str(" {");
+                            self.emit_trailing(&node.trailing_comment);
+                            self.indent += 1;
+                            self.emit_block(body);
+                            self.indent -= 1;
+                            self.pad();
+                            self.out.push_str("}\n");
+                            return;
+                        }
+                    }
                     let is_neg = is_negative_expr(st);
                     let cmp = match (is_neg, inclusive) {
                         (false, false) => "<",
@@ -228,7 +288,7 @@ impl Emitter {
                 self.pad();
                 self.out.push_str(&format!("for {} in ", var));
                 self.emit_expr(iter);
-                self.out.push_str(".iter() {");
+                self.out.push_str(".iter().cloned() {");
                 self.emit_trailing(&node.trailing_comment);
                 self.indent += 1;
                 self.emit_block(body);
@@ -287,14 +347,55 @@ impl Emitter {
         }
     }
 
+    fn is_map_index(&self, obj: &Expr, idx: &Expr) -> bool {
+        if matches!(idx, Expr::StringLit(_)) {
+            return true;
+        }
+        if let Expr::Ident(name) = obj {
+            return matches!(self.var_types.get(name), Some(Type::Map(_, _)));
+        }
+        false
+    }
+
+    fn emit_typed_int_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::IntLit(n) => self.out.push_str(&format!("({}i64)", n)),
+            Expr::Unary { op: UnaryOp::Neg, expr: inner } => {
+                if let Expr::IntLit(n) = inner.as_ref() {
+                    self.out.push_str(&format!("(-{}i64)", n));
+                } else {
+                    self.out.push('(');
+                    self.emit_expr(expr);
+                    self.out.push(')');
+                }
+            }
+            _ => {
+                self.out.push('(');
+                self.emit_expr(expr);
+                self.out.push(')');
+            }
+        }
+    }
+
     fn emit_target(&mut self, target: &AssignTarget) {
         match target {
             AssignTarget::Ident(n) => self.out.push_str(n),
             AssignTarget::Index(obj, idx) => {
                 self.emit_expr(obj);
                 self.out.push('[');
-                self.emit_expr(idx);
-                self.out.push_str(" as usize]");
+                if self.is_map_index(obj, idx) {
+                    if matches!(idx, Expr::StringLit(_)) {
+                        self.emit_expr(idx);
+                    } else {
+                        self.out.push('&');
+                        self.emit_expr(idx);
+                    }
+                } else {
+                    self.out.push('(');
+                    self.emit_expr(idx);
+                    self.out.push_str(") as usize");
+                }
+                self.out.push(']');
             }
             AssignTarget::Field(obj, f) => {
                 self.emit_expr(obj);
@@ -380,9 +481,8 @@ impl Emitter {
                     return;
                 }
                 if *op == BinOp::Pow {
-                    self.out.push('(');
-                    self.emit_expr(left);
-                    self.out.push_str(").pow((");
+                    self.emit_typed_int_expr(left);
+                    self.out.push_str(".pow((");
                     self.emit_expr(right);
                     self.out.push_str(") as u32)");
                     return;
@@ -468,14 +568,13 @@ impl Emitter {
                 Builtin::Pop => {
                     if let Some(a) = args.first() {
                         self.emit_expr(a);
-                        self.out.push_str(".pop()");
+                        self.out.push_str(".pop().unwrap()");
                     }
                 }
                 Builtin::Abs => {
                     if let Some(a) = args.first() {
-                        self.out.push('(');
-                        self.emit_expr(a);
-                        self.out.push_str(").abs()");
+                        self.emit_typed_int_expr(a);
+                        self.out.push_str(".abs()");
                     }
                 }
                 Builtin::Floor => {
@@ -501,18 +600,16 @@ impl Emitter {
                 }
                 Builtin::Min => {
                     if args.len() >= 2 {
-                        self.out.push('(');
-                        self.emit_expr(&args[0]);
-                        self.out.push_str(").min(");
+                        self.emit_typed_int_expr(&args[0]);
+                        self.out.push_str(".min(");
                         self.emit_expr(&args[1]);
                         self.out.push(')');
                     }
                 }
                 Builtin::Max => {
                     if args.len() >= 2 {
-                        self.out.push('(');
-                        self.emit_expr(&args[0]);
-                        self.out.push_str(").max(");
+                        self.emit_typed_int_expr(&args[0]);
+                        self.out.push_str(".max(");
                         self.emit_expr(&args[1]);
                         self.out.push(')');
                     }
@@ -568,8 +665,19 @@ impl Emitter {
             Expr::Index { object, index } => {
                 self.emit_expr(object);
                 self.out.push('[');
-                self.emit_expr(index);
-                self.out.push_str(" as usize]");
+                if self.is_map_index(object, index) {
+                    if matches!(index, Expr::StringLit(_)) {
+                        self.emit_expr(index);
+                    } else {
+                        self.out.push('&');
+                        self.emit_expr(index);
+                    }
+                } else {
+                    self.out.push('(');
+                    self.emit_expr(index);
+                    self.out.push_str(") as usize");
+                }
+                self.out.push(']');
             }
             Expr::Field { object, field } => {
                 self.emit_expr(object);
@@ -582,6 +690,20 @@ impl Emitter {
                 self.out.push(')');
             }
         }
+    }
+}
+
+fn eval_int_lit(expr: &Expr) -> Option<i64> {
+    match expr {
+        Expr::IntLit(n) => Some(*n),
+        Expr::Unary { op: UnaryOp::Neg, expr: inner } => {
+            if let Expr::IntLit(n) = inner.as_ref() {
+                Some(-n)
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 

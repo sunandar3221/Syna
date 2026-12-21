@@ -149,7 +149,16 @@ impl Lexer {
                         continue;
                     }
                     if next == '#' {
-                        // Comment line: emit comment without changing indent stack
+                        // Emit Dedent tokens if the comment line is less indented than current block
+                        while indent < *self.indent_stack.last().unwrap_or(&0) {
+                            self.indent_stack.pop();
+                            out.push(Spanned {
+                                tok: Tok::Dedent,
+                                line,
+                                col: indent + 1,
+                            });
+                        }
+                        // Comment line: emit comment without pushing a new Indent level
                         self.pos = save;
                         self.col = indent + 1;
                         self.advance();
@@ -557,7 +566,16 @@ impl Parser {
                     if node.trailing_comment.is_none() {
                         node.trailing_comment = self.consume_line_end();
                     }
-                    stmts.push(node);
+                    if is_py_main_guard(&node.stmt) {
+                        for c in node.leading_comments {
+                            stmts.push(StmtNode::comment_only(c));
+                        }
+                        if let Stmt::If { then_body, .. } = node.stmt {
+                            stmts.extend(then_body);
+                        }
+                    } else {
+                        stmts.push(node);
+                    }
                 }
             }
         }
@@ -1160,6 +1178,28 @@ fn normalize_call(callee: Expr, args: Vec<Expr>) -> Expr {
             args,
         },
     }
+}
+
+fn is_py_main_guard(stmt: &Stmt) -> bool {
+    if let Stmt::If {
+        cond: Expr::Binary { op: BinOp::Eq, left, right },
+        else_ifs,
+        else_body,
+        ..
+    } = stmt
+    {
+        if !else_ifs.is_empty() || else_body.is_some() {
+            return false;
+        }
+        return matches!(
+            (left.as_ref(), right.as_ref()),
+            (Expr::Ident(a), Expr::StringLit(b)) if a == "__name__" && b == "__main__"
+        ) || matches!(
+            (left.as_ref(), right.as_ref()),
+            (Expr::StringLit(a), Expr::Ident(b)) if a == "__main__" && b == "__name__"
+        );
+    }
+    false
 }
 
 pub fn parse(source: &str) -> Result<Program, SynaError> {

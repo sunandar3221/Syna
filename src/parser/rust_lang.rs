@@ -610,6 +610,22 @@ impl Parser {
                         _ => return Err(SynaError::new("Invalid assignment target in Rust")),
                     };
                     Ok(StmtNode::new(Stmt::Assign { target, op, value }))
+                } else if let Expr::MethodCall { object, method, mut args } = expr {
+                    if method == "insert" && args.len() == 2 {
+                        let key = args.remove(0);
+                        let val = args.remove(0);
+                        Ok(StmtNode::new(Stmt::Assign {
+                            target: AssignTarget::Index(*object, key),
+                            op: AssignOp::Set,
+                            value: val,
+                        }))
+                    } else {
+                        Ok(StmtNode::new(Stmt::ExprStmt(Expr::MethodCall {
+                            object,
+                            method,
+                            args,
+                        })))
+                    }
                 } else {
                     Ok(StmtNode::new(Stmt::ExprStmt(expr)))
                 }
@@ -693,6 +709,59 @@ impl Parser {
         self.expect(&Tok::For)?;
         let var = self.expect_ident()?;
         self.expect(&Tok::In)?;
+        // Handle parenthesized range with .rev() / .step_by(s)
+        if matches!(self.peek(), Tok::LParen) {
+            let save = self.pos;
+            self.advance();
+            if let Ok(r_start) = self.parse_expr() {
+                if matches!(self.peek(), Tok::DotDot | Tok::DotDotEq) {
+                    let inclusive = matches!(self.advance().tok, Tok::DotDotEq);
+                    let r_end = self.parse_expr()?;
+                    self.expect(&Tok::RParen)?;
+                    let mut is_rev = false;
+                    let mut step_val: Option<Expr> = None;
+                    while matches!(self.peek(), Tok::Dot) {
+                        self.advance();
+                        let method = self.expect_ident()?;
+                        let args = self.parse_args()?;
+                        if method == "rev" {
+                            is_rev = true;
+                        } else if method == "step_by" {
+                            if let Some(s) = args.into_iter().next() {
+                                step_val = Some(s);
+                            }
+                        }
+                    }
+                    let (start, end, step, inc) = if is_rev {
+                        let neg_step = match step_val {
+                            Some(Expr::IntLit(n)) => Expr::Unary {
+                                op: UnaryOp::Neg,
+                                expr: Box::new(Expr::IntLit(n)),
+                            },
+                            _ => Expr::Unary {
+                                op: UnaryOp::Neg,
+                                expr: Box::new(Expr::IntLit(1)),
+                            },
+                        };
+                        (r_end, r_start, Some(neg_step), inclusive)
+                    } else {
+                        (r_start, r_end, step_val, inclusive)
+                    };
+                    let (trailing, body) = self.parse_block()?;
+                    let mut node = StmtNode::new(Stmt::ForRange {
+                        var,
+                        start,
+                        end,
+                        step,
+                        inclusive: inc,
+                        body,
+                    });
+                    node.trailing_comment = trailing;
+                    return Ok(node);
+                }
+            }
+            self.pos = save;
+        }
         let start = self.parse_expr()?;
         if matches!(self.peek(), Tok::DotDot | Tok::DotDotEq) {
             let inclusive = matches!(self.advance().tok, Tok::DotDotEq);
@@ -863,7 +932,9 @@ impl Parser {
                 Tok::Dot => {
                     self.advance();
                     let field = self.expect_ident()?;
-                    if field == "clone" && matches!(self.peek(), Tok::LParen) {
+                    if matches!(field.as_str(), "clone" | "unwrap" | "cloned" | "iter")
+                        && matches!(self.peek(), Tok::LParen)
+                    {
                         let _ = self.parse_args()?;
                         continue;
                     }

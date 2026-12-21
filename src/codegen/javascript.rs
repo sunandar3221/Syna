@@ -419,7 +419,16 @@ impl Emitter {
     }
 
     fn emit_as_str(&mut self, expr: &Expr) {
-        if matches!(expr, Expr::StringLit(_)) {
+        let already_str = matches!(
+            expr,
+            Expr::StringLit(_)
+                | Expr::Binary { op: BinOp::Concat, .. }
+                | Expr::BuiltinCall {
+                    builtin: Builtin::ToString | Builtin::Upper | Builtin::Lower,
+                    ..
+                }
+        );
+        if already_str {
             self.emit_expr(expr);
         } else {
             self.out.push_str("String(");

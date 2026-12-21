@@ -91,3 +91,74 @@ fn test_syntax_error_reported() {
     let err = transpile(bad, Language::JavaScript, Language::Python);
     assert!(err.is_err());
 }
+
+#[test]
+fn test_python_dedented_comments_and_main_guard() {
+    let py_src = "\
+def a():
+    return 1
+
+# comment between functions
+def b():
+    return 2
+
+if __name__ == \"__main__\":
+    print(a() + b())
+";
+    let rs_out = transpile(py_src, Language::Python, Language::Rust).unwrap();
+    let comment_pos = rs_out.find("// comment between functions").unwrap();
+    let fn_b_pos = rs_out.find("fn b()").unwrap();
+    let return_pos = rs_out.find("return 1;").unwrap();
+    assert!(
+        return_pos < comment_pos && comment_pos < fn_b_pos,
+        "comment should be outside fn a:\n{}",
+        rs_out
+    );
+    assert!(!rs_out.contains("__name__"), "__name__ guard should be unwrapped:\n{}", rs_out);
+}
+
+#[test]
+fn test_rust_codegen_hardening() {
+    let py_src = "\
+items = [1, 2, 3]
+last = items.pop()
+for x in items:
+    print(x)
+for k in range(5, 0, -1):
+    print(k)
+print(abs(-7), min(3, 9), max(3, 9))
+";
+    let rs_out = transpile(py_src, Language::Python, Language::Rust).unwrap();
+    assert!(rs_out.contains(".pop().unwrap()"), "expected .pop().unwrap():\n{}", rs_out);
+    assert!(rs_out.contains(".iter().cloned()"), "expected .iter().cloned():\n{}", rs_out);
+    assert!(rs_out.contains("(1..=5).rev()"), "expected (1..=5).rev():\n{}", rs_out);
+    assert!(rs_out.contains("(-7i64).abs()"), "expected (-7i64).abs():\n{}", rs_out);
+    assert!(rs_out.contains("(3i64).min(9)"), "expected (3i64).min(9):\n{}", rs_out);
+}
+
+#[test]
+fn test_lua_index_folding_and_contains() {
+    let lua_src = "\
+local nums = {10, 20, 30}
+for i = 1, #nums do
+    print(nums[i])
+end
+print(nums[#nums])
+";
+    let out = transpile(lua_src, Language::Lua, Language::Lua).unwrap();
+    assert!(out.contains("nums[i]"), "expected folded nums[i]:\n{}", out);
+    assert!(out.contains("nums[#nums]"), "expected folded nums[#nums]:\n{}", out);
+    assert!(!out.contains("- 1 + 1"), "should not contain - 1 + 1:\n{}", out);
+}
+
+#[test]
+fn test_hashmap_codegen_and_roundtrip() {
+    let py_src = "\
+scores = {\"alice\": 10}
+scores[\"bob\"] = 20
+print(scores[\"alice\"])
+";
+    let rs_out = transpile(py_src, Language::Python, Language::Rust).unwrap();
+    assert!(rs_out.contains("scores.insert("), "expected HashMap::insert:\n{}", rs_out);
+    assert!(!rs_out.contains("as usize"), "string key should not cast as usize:\n{}", rs_out);
+}

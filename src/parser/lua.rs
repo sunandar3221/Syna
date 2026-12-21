@@ -1004,7 +1004,11 @@ fn normalize_call(callee: Expr, args: Vec<Expr>) -> Expr {
                     _ => None,
                 };
                 if let Some(b) = builtin {
-                    return Expr::BuiltinCall { builtin: b, args };
+                    let mut final_args = args;
+                    if b == Builtin::Contains && final_args.len() > 2 {
+                        final_args.truncate(2);
+                    }
+                    return Expr::BuiltinCall { builtin: b, args: final_args };
                 }
             }
             Expr::MethodCall {
