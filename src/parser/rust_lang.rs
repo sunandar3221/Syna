@@ -1029,10 +1029,34 @@ impl Parser {
                         return Ok(acc);
                     }
                 }
-                // Handle paths: String::from("..."), HashMap::from([...])
+                // Handle paths: String::from("..."), HashMap::from([...]), Vec::<T>::new(), HashMap::<K, V>::new()
                 if matches!(self.peek(), Tok::ColonColon) {
                     self.advance();
+                    // Handle turbofish `::<...>::new()`
+                    if matches!(self.peek(), Tok::Lt) {
+                        let mut depth = 1usize;
+                        self.advance();
+                        while depth > 0 && !matches!(self.peek(), Tok::Eof) {
+                            match self.peek() {
+                                Tok::Lt => depth += 1,
+                                Tok::Gt => depth -= 1,
+                                _ => {}
+                            }
+                            self.advance();
+                        }
+                        if matches!(self.peek(), Tok::ColonColon) {
+                            self.advance();
+                        }
+                    }
                     let sub = self.expect_ident()?;
+                    if s == "Vec" && sub == "new" {
+                        let _ = self.parse_args()?;
+                        return Ok(Expr::ArrayLit(Vec::new()));
+                    }
+                    if s == "HashMap" && sub == "new" {
+                        let _ = self.parse_args()?;
+                        return Ok(Expr::MapLit(Vec::new()));
+                    }
                     if s == "String" && sub == "from" {
                         let mut args = self.parse_args()?;
                         return Ok(args.pop().unwrap_or(Expr::StringLit(String::new())));
