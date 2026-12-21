@@ -83,9 +83,15 @@ impl Emitter {
                 match op {
                     AssignOp::Set => self.emit_expr(value),
                     AssignOp::AddSet => {
-                        self.out.push_str(&lhs);
-                        self.out.push_str(" + ");
-                        self.emit_expr(value);
+                        if matches!(value, Expr::StringLit(_) | Expr::Binary { op: BinOp::Concat, .. }) {
+                            self.out.push_str(&lhs);
+                            self.out.push_str(" .. ");
+                            self.emit_as_string(value);
+                        } else {
+                            self.out.push_str(&lhs);
+                            self.out.push_str(" + ");
+                            self.emit_expr(value);
+                        }
                     }
                     AssignOp::SubSet => {
                         self.out.push_str(&lhs);
