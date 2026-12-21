@@ -4,7 +4,7 @@ use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process;
 
-use syna::{check, transpile_directory, transpile_with_warnings, Language};
+use syna::{check, transpile_directory, transpile_with_options, Language, TranspileOptions};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -25,6 +25,8 @@ OPTIONS:
     -o, --output <path>   Output file or directory
     --check               Parse and validate input without emitting code
     --ast                 Print the parsed intermediate representation
+    --no-native-check     Skip native interpreter syntax pre-check
+    --allow-undefined     Allow undefined variable references as warnings
     -V, --version         Print version information
     -h, --help            Print this help message
 
@@ -47,6 +49,8 @@ fn main() {
     let mut to_lang: Option<Language> = None;
     let mut do_check = false;
     let mut show_ast = false;
+    let mut native_check = true;
+    let mut allow_undefined = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -89,6 +93,8 @@ fn main() {
             }
             "--check" => do_check = true,
             "--ast" => show_ast = true,
+            "--no-native-check" => native_check = false,
+            "--allow-undefined" => allow_undefined = true,
             other if other.starts_with('-') => {
                 fatal(&format!("Unknown option: '{}'", other));
             }
@@ -179,7 +185,11 @@ fn main() {
 
     let to = to_lang.unwrap_or_else(|| fatal("Missing target language. Specify it with -t <lang>."));
 
-    match transpile_with_warnings(&source, from, to) {
+    let opts = TranspileOptions {
+        native_check,
+        allow_undefined,
+    };
+    match transpile_with_options(&source, from, to, &opts) {
         Ok((result, warnings)) => {
             for w in warnings {
                 eprintln!("syna warning: {}", w);

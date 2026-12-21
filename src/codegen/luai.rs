@@ -118,6 +118,6 @@ fn lua_to_luai_source(src: &str) -> String {
 }
 
 pub fn generate(program: &Program) -> String {
-    let lua_out = lua::generate(program);
+    let lua_out = lua::generate_for(program, crate::lang::Language::Luai);
     lua_to_luai_source(&lua_out)
 }

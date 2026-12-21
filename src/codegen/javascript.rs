@@ -1,9 +1,14 @@
+use std::collections::HashSet;
+
 use crate::codegen::{escape_str, format_float};
 use crate::ir::*;
+use crate::lang::Language;
+use crate::libs;
 
 struct Emitter {
     out: String,
     indent: usize,
+    imported_libs: HashSet<String>,
 }
 
 impl Emitter {
@@ -11,6 +16,7 @@ impl Emitter {
         Self {
             out: String::new(),
             indent: 0,
+            imported_libs: HashSet::new(),
         }
     }
 
@@ -58,7 +64,23 @@ impl Emitter {
             self.emit_comment(c);
             self.out.push('\n');
         }
+        if !matches!(node.stmt, Stmt::Import { .. }) {
+            for lib in libs::collect_stmt_external_libs(&node.stmt, &self.imported_libs) {
+                self.pad();
+                self.out.push_str("//");
+                self.out.push_str(&libs::format_usage_comment(&lib, Language::JavaScript));
+                self.out.push('\n');
+            }
+        }
         match &node.stmt {
+            Stmt::Import { module, alias, .. } => {
+                for line in libs::format_import_comments(module, alias.as_deref(), Language::JavaScript) {
+                    self.pad();
+                    self.out.push_str("//");
+                    self.out.push_str(&line);
+                    self.out.push('\n');
+                }
+            }
             Stmt::CommentOnly(c) => {
                 self.pad();
                 self.emit_comment(c);
@@ -457,6 +479,9 @@ fn is_negative_expr(expr: &Expr) -> bool {
 
 pub fn generate(program: &Program) -> String {
     let mut emitter = Emitter::new();
+    for lib in &program.imported_libs {
+        emitter.imported_libs.insert(lib.clone());
+    }
     emitter.emit_block(&program.items);
     let has_main_call = program.items.iter().any(|n| {
         matches!(

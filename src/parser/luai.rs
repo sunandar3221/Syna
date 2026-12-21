@@ -106,6 +106,7 @@ fn luai_to_lua_source(src: &str) -> String {
                 "huruf_besar" => "upper",
                 "huruf_kecil" => "lower",
                 "cari" => "find",
+                "butuh" | "perlu" => "require",
                 other => other,
             };
             out.push_str(mapped);

@@ -419,6 +419,7 @@ impl Parser {
             items,
             has_explicit_main: false,
             warnings: Vec::new(),
+            imported_libs: Vec::new(),
         })
     }
 
@@ -493,6 +494,17 @@ impl Parser {
                 } else {
                     Expr::NullLit
                 };
+                if let Expr::Call { callee, args } = &value {
+                    if callee == "require" {
+                        if let Some(Expr::StringLit(pkg)) = args.first() {
+                            return Ok(StmtNode::new(Stmt::Import {
+                                module: pkg.clone(),
+                                alias: Some(name),
+                                raw: format!("require(\"{}\")", pkg),
+                            }));
+                        }
+                    }
+                }
                 Ok(StmtNode::new(Stmt::VarDecl {
                     name,
                     ty: Type::Unknown,

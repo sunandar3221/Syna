@@ -243,15 +243,40 @@ fn test_project_folder_conversion() {
 }
 
 #[test]
-fn test_undefined_variable_warning() {
+fn test_rejects_undefined_variable() {
     let lua_src = "local Nama = Yanto\nprint(\"Halo \" .. Nama)\n";
-    let (out, warnings) = syna::transpile_with_warnings(lua_src, Language::Lua, Language::Rust).unwrap();
-    assert!(out.contains("let Nama = Yanto;"), "out:\n{}", out);
-    assert!(
-        warnings.iter().any(|w| w.contains("Yanto")),
-        "expected warning for undefined 'Yanto', got: {:?}",
-        warnings
-    );
+    let err = syna::transpile(lua_src, Language::Lua, Language::Rust);
+    assert!(err.is_err(), "expected Syna to reject undefined variable 'Yanto'");
+    let msg = err.unwrap_err().to_string();
+    assert!(msg.contains("Yanto"), "error should mention 'Yanto', got: {}", msg);
+}
+
+#[test]
+fn test_external_library_detection_and_advice() {
+    let py_src = "\
+import requests
+import json
+resp = requests.get(\"https://example.com\")
+data = json.loads(\"{\\\"a\\\": 1}\")
+";
+    let rs_out = transpile(py_src, Language::Python, Language::Rust).unwrap();
+    assert!(rs_out.contains("[Syna Library]"), "rs:\n{}", rs_out);
+    assert!(rs_out.contains("reqwest"), "expected reqwest suggestion:\n{}", rs_out);
+    assert!(rs_out.contains("serde_json"), "expected serde_json suggestion:\n{}", rs_out);
+
+    let js_out = transpile(py_src, Language::Python, Language::JavaScript).unwrap();
+    assert!(js_out.contains("fetch"), "expected fetch suggestion:\n{}", js_out);
+    assert!(js_out.contains("JSON"), "expected JSON suggestion:\n{}", js_out);
+
+    let lua_out = transpile(py_src, Language::Python, Language::Lua).unwrap();
+    assert!(lua_out.contains("-- [Syna Library]"), "expected Lua comment:\n{}", lua_out);
+    assert!(lua_out.contains("luasocket"), "expected luasocket suggestion:\n{}", lua_out);
+
+    let luai_out = transpile(py_src, Language::Python, Language::Luai).unwrap();
+    assert!(luai_out.contains("Saran Luai"), "expected Luai-specific advice:\n{}", luai_out);
+
+    let fsn_out = transpile(py_src, Language::Python, Language::Fasthon).unwrap();
+    assert!(fsn_out.contains("# [Syna Library]"), "expected Fasthon comment:\n{}", fsn_out);
 }
 
 #[test]

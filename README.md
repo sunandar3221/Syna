@@ -15,6 +15,8 @@
 
 - **100% Kesetaraan Fungsi**: Logika, kontrol alur (`if`/`elif`/`else`, `while`, `for` naik/turun/step, `for-each`, `break`, `continue`), fungsi, rekursi, array, map/dict, operasi string, dan matematika diterjemahkan secara akurat.
 - **Preservasi & Adaptasi Komentar**: Komentar baris, komentar blok multi-baris, komentar inline, komentar berdiri sendiri, dan baris kosong tetap dijaga dan otomatis diubah ke sintaks bahasa target.
+- **Validasi Sintaks & Semantik Otomatis (Auto-Reject)**: Syna memeriksa sintaks bahasa sumber (termasuk menggunakan interpreter asli `python3`/`lua`/`node` jika terpasang) dan otomatis **menolak** kode yang memiliki error sintaks atau variabel belum dideklarasikan (seperti `local Nama = Yanto` tanpa tanda kutip).
+- **Deteksi Library Eksternal Pintar**: Jika kode memanggil library lain (`requests`, `json`, `fs`, `os`, `time`, `random`, `re`, dll. atau `import`/`require`/`butuh`/`use`), Syna otomatis menambahkan komentar tepat di baris tersebut berisi informasi library yang dipakai, **saran library pengganti** di bahasa target, dan **cara menggantinya**.
 - **Konversi Satu Proyek Folder**: Arahkan `syna` ke sebuah folder proyek, maka semua file kode yang didukung otomatis diterjemahkan dengan ekstensi baru, file non-kode (seperti `README.md`, `LICENSE`, `.json`) disalin utuh, dan folder VCS/build (`.git`, `target`, `node_modules`, `__pycache__`) dilewati otomatis.
 - **Penyesuaian Otomatis Antar Bahasa**:
   - Indeks **1-based (Lua & Luai)** ↔ **0-based (Python/JS/Rust/Fasthon)** otomatis.

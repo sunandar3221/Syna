@@ -1,22 +1,29 @@
 use crate::codegen::{escape_str, format_float};
 use crate::ir::*;
+use crate::lang::Language;
+use crate::libs;
+use std::collections::HashSet;
 
 struct Emitter {
     out: String,
     indent: usize,
     continue_stack: Vec<usize>,
     next_label: usize,
-    string_vars: std::collections::HashSet<String>,
+    string_vars: HashSet<String>,
+    imported_libs: HashSet<String>,
+    target: Language,
 }
 
 impl Emitter {
-    fn new() -> Self {
+    fn new(target: Language) -> Self {
         Self {
             out: String::new(),
             indent: 0,
             continue_stack: Vec::new(),
             next_label: 1,
-            string_vars: std::collections::HashSet::new(),
+            string_vars: HashSet::new(),
+            imported_libs: HashSet::new(),
+            target,
         }
     }
 
@@ -64,7 +71,23 @@ impl Emitter {
             self.emit_comment(c);
             self.out.push('\n');
         }
+        if !matches!(node.stmt, Stmt::Import { .. }) {
+            for lib in libs::collect_stmt_external_libs(&node.stmt, &self.imported_libs) {
+                self.pad();
+                self.out.push_str("--");
+                self.out.push_str(&libs::format_usage_comment(&lib, self.target));
+                self.out.push('\n');
+            }
+        }
         match &node.stmt {
+            Stmt::Import { module, alias, .. } => {
+                for line in libs::format_import_comments(module, alias.as_deref(), self.target) {
+                    self.pad();
+                    self.out.push_str("--");
+                    self.out.push_str(&line);
+                    self.out.push('\n');
+                }
+            }
             Stmt::CommentOnly(c) => {
                 self.pad();
                 self.emit_comment(c);
@@ -306,7 +329,7 @@ impl Emitter {
     }
 
     fn format_target(&mut self, target: &AssignTarget) -> String {
-        let mut sub = Emitter::new();
+        let mut sub = Emitter::new(self.target);
         match target {
             AssignTarget::Ident(n) => n.clone(),
             AssignTarget::Index(obj, idx) => {
@@ -555,7 +578,14 @@ fn body_has_continue(stmts: &[StmtNode]) -> bool {
 }
 
 pub fn generate(program: &Program) -> String {
-    let mut emitter = Emitter::new();
+    generate_for(program, Language::Lua)
+}
+
+pub fn generate_for(program: &Program, target: Language) -> String {
+    let mut emitter = Emitter::new(target);
+    for lib in &program.imported_libs {
+        emitter.imported_libs.insert(lib.clone());
+    }
     emitter.emit_block(&program.items);
     let has_main_call = program.items.iter().any(|n| {
         matches!(

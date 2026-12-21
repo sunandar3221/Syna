@@ -517,6 +517,7 @@ impl Parser {
             items,
             has_explicit_main: false,
             warnings: Vec::new(),
+            imported_libs: Vec::new(),
         })
     }
 
@@ -550,11 +551,54 @@ impl Parser {
                     }
                 }
                 Tok::Import | Tok::From => {
-                    // Skip import lines (auto-re-emitted by codegen when needed)
-                    while !matches!(self.peek(), Tok::Newline | Tok::Eof) {
+                    let is_from = matches!(self.advance().tok, Tok::From);
+                    let module = if let Tok::Ident(m) = self.peek().clone() {
                         self.advance();
+                        let mut full = m;
+                        while matches!(self.peek(), Tok::Dot) {
+                            self.advance();
+                            if let Tok::Ident(sub) = self.peek().clone() {
+                                self.advance();
+                                full.push('.');
+                                full.push_str(&sub);
+                            } else {
+                                break;
+                            }
+                        }
+                        full
+                    } else {
+                        String::new()
+                    };
+                    let mut alias: Option<String> = None;
+                    if is_from {
+                        // Consume `import ...` part
+                        while !matches!(self.peek(), Tok::Newline | Tok::Comment(_) | Tok::Eof) {
+                            self.advance();
+                        }
+                    } else if matches!(self.peek(), Tok::Ident(s) if s == "as") {
+                        self.advance();
+                        if let Tok::Ident(a) = self.peek().clone() {
+                            self.advance();
+                            alias = Some(a);
+                        }
+                    } else {
+                        while !matches!(self.peek(), Tok::Newline | Tok::Comment(_) | Tok::Eof) {
+                            self.advance();
+                        }
                     }
-                    self.consume_line_end();
+                    let trailing = self.consume_line_end();
+                    if !module.is_empty() && !crate::libs::is_natively_handled_import(&module) {
+                        let mut node = StmtNode::new(Stmt::Import {
+                            raw: module.clone(),
+                            module,
+                            alias,
+                        });
+                        if !pending_comments.is_empty() {
+                            node.leading_comments = std::mem::take(&mut pending_comments);
+                        }
+                        node.trailing_comment = trailing;
+                        stmts.push(node);
+                    }
                 }
                 Tok::Pass => {
                     self.advance();

@@ -451,6 +451,7 @@ impl Parser {
             items,
             has_explicit_main: false,
             warnings: Vec::new(),
+            imported_libs: Vec::new(),
         })
     }
 
@@ -486,10 +487,29 @@ impl Parser {
                     self.advance();
                 }
                 Tok::Use | Tok::Import => {
-                    while !matches!(self.peek(), Tok::Newline | Tok::Semicolon | Tok::Eof) {
+                    self.advance();
+                    let module = if let Tok::Ident(m) = self.peek().clone() {
+                        self.advance();
+                        m
+                    } else {
+                        String::new()
+                    };
+                    while !matches!(self.peek(), Tok::Newline | Tok::Semicolon | Tok::Comment(_) | Tok::Eof) {
                         self.advance();
                     }
-                    self.consume_line_end();
+                    let trailing = self.consume_line_end();
+                    if !module.is_empty() && !crate::libs::is_natively_handled_import(&module) {
+                        let mut node = StmtNode::new(Stmt::Import {
+                            raw: module.clone(),
+                            module,
+                            alias: None,
+                        });
+                        if !pending_comments.is_empty() {
+                            node.leading_comments = std::mem::take(&mut pending_comments);
+                        }
+                        node.trailing_comment = trailing;
+                        stmts.push(node);
+                    }
                 }
                 _ => {
                     blank_count = 0;

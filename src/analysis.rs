@@ -92,7 +92,7 @@ pub fn analyze(program: &mut Program) {
         apply_mutability(node, &mutated);
     }
 
-    // 6. Check for undefined variable references (helpful diagnostics for typos / missing quotes)
+    // 6. Collect imported libraries and check for undefined variable references
     let mut declared: HashSet<String> = HashSet::new();
     for known in [
         "math", "table", "string", "io", "os", "console", "Math", "String", "Number",
@@ -100,9 +100,25 @@ pub fn analyze(program: &mut Program) {
     ] {
         declared.insert(known.to_string());
     }
+    for known in crate::libs::KNOWN_EXTERNAL_LIBS {
+        declared.insert((*known).to_string());
+    }
     for node in &program.items {
-        if let Stmt::FuncDecl { name, .. } = &node.stmt {
-            declared.insert(name.clone());
+        match &node.stmt {
+            Stmt::FuncDecl { name, .. } => {
+                declared.insert(name.clone());
+            }
+            Stmt::Import { module, alias, .. } => {
+                let base = module.split('.').next().unwrap_or(module);
+                let base = base.split("::").next().unwrap_or(base);
+                declared.insert(base.to_string());
+                program.imported_libs.push(base.to_string());
+                if let Some(a) = alias {
+                    declared.insert(a.clone());
+                    program.imported_libs.push(a.clone());
+                }
+            }
+            _ => {}
         }
     }
     let mut warned: HashSet<String> = HashSet::new();
@@ -203,7 +219,12 @@ fn check_undefined_stmt(
                 check_undefined_stmt(&s.stmt, &mut inner, warned, warnings);
             }
         }
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::CommentOnly(_) | Stmt::BlankLine => {}
+        Stmt::Return(None)
+        | Stmt::Break
+        | Stmt::Continue
+        | Stmt::Import { .. }
+        | Stmt::CommentOnly(_)
+        | Stmt::BlankLine => {}
     }
 }
 
@@ -573,7 +594,12 @@ fn analyze_stmt(
         Stmt::Return(Some(expr)) => {
             analyze_expr(expr, env, funcs);
         }
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::CommentOnly(_) | Stmt::BlankLine => {}
+        Stmt::Return(None)
+        | Stmt::Break
+        | Stmt::Continue
+        | Stmt::Import { .. }
+        | Stmt::CommentOnly(_)
+        | Stmt::BlankLine => {}
     }
 }
 

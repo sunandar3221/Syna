@@ -31,6 +31,7 @@ pub struct Program {
     pub items: Vec<StmtNode>,
     pub has_explicit_main: bool,
     pub warnings: Vec<String>,
+    pub imported_libs: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -158,6 +159,11 @@ pub enum Stmt {
     Return(Option<Expr>),
     Break,
     Continue,
+    Import {
+        module: String,
+        alias: Option<String>,
+        raw: String,
+    },
     CommentOnly(Comment),
     BlankLine,
 }
